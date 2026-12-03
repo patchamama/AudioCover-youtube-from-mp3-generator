@@ -120,6 +120,7 @@
   "render_pdf_page",
   "report",
   "report_checked",
+  "reset_argos_caches",
   "retime_unmatched_chapters",
   "run",
   "safe_editor_path",

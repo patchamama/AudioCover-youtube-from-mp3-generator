@@ -909,6 +909,18 @@ def ensure_ca_bundle():
     return bundle
 
 
+def reset_argos_caches(translate):
+    """Make Argos see packages installed moments ago. It caches the installed languages (lru_cache) and a
+    module-level list of loaded translations that keeps pointing at the OLD language objects, so a pivot
+    through English is never built and translate() fails with "'NoneType' object has no attribute 'translate'"."""
+    clear = getattr(translate.get_installed_languages, "cache_clear", None)
+    if clear:
+        clear()
+    loaded = getattr(translate, "installed_translates", None)
+    if hasattr(loaded, "clear"):
+        loaded.clear()
+
+
 def argos_translate(texts, src, dst):
     """Traducción local con Argos Translate (se instala solo; los paquetes de idioma se descargan una vez)."""
     ensure_ca_bundle()
@@ -935,6 +947,9 @@ def argos_translate(texts, src, dst):
             if pkg is None:
                 raise ValueError(f"No translation package for {a} -> {b}")
             package.install_from_path(pkg.download())
+            reset_argos_caches(translate)
+    if not ready(src, dst):
+        raise ValueError(f"Argos has no usable translation from {src} to {dst}")
     return [translate.translate(text, src, dst) for text in texts]
 
 

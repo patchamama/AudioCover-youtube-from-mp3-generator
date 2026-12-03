@@ -73,7 +73,7 @@ FEATURES = {
         'html_ids': ['burnGen', 'karaokeLinks'], 'api_routes': ['/api/karaoke/burn']},
     'subtitle translation (Argos and local LLM)': {
         'python': ['argos_translate', 'translate_with_llm', 'llm_translate', 'parse_numbered', 'ensure_ca_bundle',
-                   'translation_langs', 'tr_subs_path'],
+                   'translation_langs', 'tr_subs_path', 'reset_argos_caches'],
         'html_ids': ['trLang', 'trEngine', 'trGen'], 'api_routes': ['/api/subs/translate']},
     'PDF pages in sync with media named after book pages': {
         'python': ['media_page', 'pdf_files', 'load_pdf_opts', 'update_pdf_opts'],

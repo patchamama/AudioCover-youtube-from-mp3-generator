@@ -395,3 +395,60 @@ class LlmEngineTests(TranslationTests):
         self.assertEqual(saved['segments'][0][2], '<Hola mundo.>')
         self.assertEqual(calls, [('es', 'en', 'mlx-community/Qwen2.5-7B-Instruct-4bit')])
         self.assertEqual(set(self.app.TRANSLATE_ENGINES), {'argos', 'llm-3b', 'llm-7b'})
+
+
+class ArgosStaleCacheTests(Base):
+    """Regression: right after installing language packages Argos kept its old language objects, so
+    translate() raised "'NoneType' object has no attribute 'translate'" until the app was restarted."""
+
+    def install_fakes(self):
+        import functools, sys, types
+        state = {'installed': set(), 'loaded': []}
+        package, translate = types.ModuleType('argostranslate.package'), types.ModuleType('argostranslate.translate')
+        root = types.ModuleType('argostranslate'); root.package, root.translate = package, translate
+        index = [('de', 'en'), ('en', 'es'), ('es', 'en'), ('en', 'de')]
+        package.update_package_index = lambda: None
+        package.get_available_packages = lambda: [types.SimpleNamespace(from_code=a, to_code=b, download=lambda a=a, b=b: (a, b)) for a, b in index]
+        package.install_from_path = lambda path: state['installed'].add(path)
+        translate.installed_translates = state['loaded']       # module-level list that keeps stale state
+
+        class Language:
+            def __init__(self, code, reach): self.code, self.reach = code, reach
+            def get_translation(self, other):
+                return self if other.code == self.code or other.code in self.reach else None
+
+        @functools.lru_cache()
+        def get_installed_languages():
+            if not state['loaded']:
+                state['loaded'].append(frozenset(state['installed']))   # snapshot taken once, like Argos' list
+            pairs = state['loaded'][0]
+            codes = {c for pair in pairs for c in pair}
+            reach = {c: {b for a, b in pairs if a == c} for c in codes}
+            for c in codes:                                       # pivot through English
+                reach[c] |= {z for y in list(reach[c]) for z in reach.get(y, ())}
+            return [Language(c, reach[c]) for c in sorted(codes)]
+
+        def translate_fn(text, src, dst):
+            langs = {l.code: l for l in get_installed_languages()}
+            translation = langs.get(src) and langs.get(dst) and langs[src].get_translation(langs[dst])
+            return translation.translate(text)                   # None -> AttributeError, the reported error
+        translate.get_installed_languages, translate.translate = get_installed_languages, translate_fn
+        for lang_cls_patch in (Language,):
+            lang_cls_patch.translate = lambda self, text: f'[{self.code}]{text}'
+        sys.modules.update({'argostranslate': root, 'argostranslate.package': package, 'argostranslate.translate': translate})
+        self.addCleanup(lambda: [sys.modules.pop(k, None) for k in ('argostranslate', 'argostranslate.package', 'argostranslate.translate')])
+        return state
+
+    def test_first_translation_after_installing_packages_works_without_restart(self):
+        self.app.ensure_ca_bundle = lambda: None        # never touch the network or pip in tests
+        state = self.install_fakes()
+        out = self.app.argos_translate(['hola'], 'de', 'es')      # needs de->en and en->es installed on the spot
+        self.assertEqual(len(out), 1)
+        self.assertEqual(state['installed'], {('de', 'en'), ('en', 'es')})
+
+    def test_clear_error_when_argos_still_has_no_path(self):
+        self.app.ensure_ca_bundle = lambda: None
+        self.install_fakes()
+        with self.assertRaises(Exception) as caught:
+            self.app.argos_translate(['hola'], 'de', 'fr')         # no package exists for French
+        self.assertNotIn("'NoneType'", str(caught.exception))
