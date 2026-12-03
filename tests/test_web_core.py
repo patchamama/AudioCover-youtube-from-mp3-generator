@@ -114,6 +114,14 @@ assert.equal(c.insertChapterLine('', 3, '', ''), '00:00:03 Track');
 assert.equal(c.insertChapterLine('', 3725, 7, ''), '01:02:05 007');
 ''')
 
+    def test_export_names_use_underscore_language_suffix(self):
+        self.check(r'''
+assert.equal(c.exportFileName('My book', 'orig', 'srt'), 'My book.srt');
+assert.equal(c.exportFileName('My book', 'es', 'srt'), 'My book_es.srt');
+assert.equal(c.exportFileName('My book', 'de', 'karaoke.ass'), 'My book_de.karaoke.ass');
+assert.equal(c.exportFileName('x', undefined, 'vtt'), 'x.vtt');
+''')
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -79,7 +79,7 @@ NO_WHISPER="${NO_WHISPER:-0}"
 # Si es 1 se conservan los nombres de archivo y no se generan títulos con Whisper
 # (vacío/0 = generarlos).
 KEEP_NAMES="${KEEP_NAMES:-}"
-VIEWER_MARK="mp3cover-viewer:36"  # debe coincidir con <meta name="generator"> del HTML
+VIEWER_MARK="mp3cover-viewer:37"  # debe coincidir con <meta name="generator"> del HTML
 
 PORT=8765
 SERVE=1
@@ -877,7 +877,24 @@ def srt_time(seconds):
 
 
 def srt_name(final_name, lang=None):
-    return Path(final_name).stem + (f".{lang}" if lang else "") + ".srt"
+    """«<proyecto>.srt», o «<proyecto>_<idioma>.srt» para una traducción (p. ej. proyecto_es.srt)."""
+    return Path(final_name).stem + (f"_{lang}" if lang else "") + ".srt"
+
+
+def translated_srt_files(folder, final_name):
+    """[{lang, file}] de los SRT traducidos que existen. Los creados con el nombre antiguo
+    («<proyecto>.es.srt») se renombran a «<proyecto>_es.srt»."""
+    stem, found = Path(final_name).stem, []
+    for lang in TRANSLATE_LANGS:
+        current, legacy = folder / f"{stem}_{lang}.srt", folder / f"{stem}.{lang}.srt"
+        if legacy.is_file() and not current.exists():
+            try:
+                legacy.rename(current)
+            except OSError:
+                pass
+        if current.is_file():
+            found.append({"lang": lang, "file": current.name})
+    return found
 
 
 TRANSLATE_LANGS = ["de", "en", "es", "fr", "it", "pt"]
@@ -1537,6 +1554,7 @@ def build_state(folder, final_name):
         "index_text": index_text, "index_manual": manual_index,
         "index_opts": opts,
         "cover_opts": load_cover_opts(folder),
+        "translated_srt": translated_srt_files(folder, final_name),
         "pdf": dict(load_pdf_opts(folder), files=pdf_files(folder)),
         "karaoke": karaoke_files(folder, final_name),
         "translations": translation_langs(folder),
@@ -3299,7 +3317,7 @@ cat <<'HTMLEOF'
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="generator" content="mp3cover-viewer:36">
+<meta name="generator" content="mp3cover-viewer:37">
 <title>Visor de pistas</title>
 <style>
 :root { --bg:#f6f7f9; --panel:#fff; --text:#1d2330; --muted:#697386; --line:#dfe3ea; --accent:#2563eb; --accent-text:#fff; --now:#d3e2ff; --warn:#fff4d6; --warn-line:#e8c766; --code:#f1f3f7; --row-a:#ffffff; --row-b:#f1f2f5; --row-hover:#e7e9ee; --row-now:#fff1cc; --row-line:#d9dce3; }
@@ -3565,6 +3583,7 @@ a.btnlike { display:inline-block; font:inherit; color:var(--accent-text); backgr
         <button id="regenSubs" data-i18n="regenSubs">Regenerar subtítulos</button>
         <button id="editSubs" data-i18n="editSubs">Editar subtítulos</button>
         <a id="srtLink" href="#" download hidden class="muted"></a>
+        <span id="trSrtLinks" class="muted"></span>
         <a id="exportTxt" href="#" data-i18n="exportTxt" class="muted export-link" aria-disabled="true" tabindex="-1">Descargar texto</a>
         <a id="exportMd" href="#" data-i18n="exportMd" class="muted export-link" aria-disabled="true" tabindex="-1">Descargar Markdown</a>
       </div>
@@ -3760,7 +3779,7 @@ const I18N = {
     coverTitles: 'Escribir títulos sobre la portada', coverTitlesTip: 'Desmárcalo para dejar la portada limpia, sin cabecera ni títulos de capítulo. Hay que reconstruir el vídeo.',
     subOverlay: 'Subtítulo sobre el vídeo (palabra resaltada)', subOverlayTip: 'Muestra el subtítulo en el centro del vídeo resaltando lo que se va diciendo. Con tiempos reales por palabra en los subtítulos generados ahora; en los antiguos se estiman (regenera CC para mejorarlos).',
     trGen: 'Traducir subtítulos', trGenTip: 'Traduce los subtítulos Whisper al idioma elegido manteniendo los mismos tiempos. La primera vez instala Argos Translate y descarga el idioma (necesita internet).',
-    trSource: 'Whisper → {lang}', noTracksForTr: 'Genera antes los subtítulos con Whisper.',
+    trSource: 'Whisper → {lang}', noTracksForTr: 'Genera antes los subtítulos con Whisper.', trSrtLink: 'Descargar {file}',
     engArgos: 'Argos (rápido)', engLlm3: 'LLM local 3B', engLlm7: 'LLM local 7B (mejor calidad)',
     trEngineTip: 'Argos: modelos pequeños (~100 MB por idioma), rápido, calidad correcta. LLM local (mlx-lm, solo Mac con Apple Silicon): entiende el contexto y traduce mejor, pero es más lento; la primera vez descarga ~2 GB (3B) o ~4,5 GB (7B).',
     burnGen: 'Incrustar karaoke en el vídeo', burnGenTip: 'Crea un MP4 nuevo «(karaoke).mp4» con el subtítulo resaltado dentro de la imagen, sobre una caja oscura. Recodifica el vídeo (tarda) y usa la fuente elegida en el selector de subtítulos; el vídeo final no se toca.',
@@ -3839,7 +3858,7 @@ const I18N = {
     coverTitles: 'Write titles on the cover', coverTitlesTip: 'Uncheck to keep the cover clean, with no header or chapter titles. The video must be rebuilt.',
     subOverlay: 'Subtitle over the video (highlighted word)', subOverlayTip: 'Shows the subtitle in the centre of the video, highlighting what is being said. Real per-word times for newly generated subtitles; older ones are estimated (regenerate CC to improve them).',
     trGen: 'Translate subtitles', trGenTip: 'Translates the Whisper subtitles into the chosen language keeping the same timings. The first time it installs Argos Translate and downloads the language (needs internet).',
-    trSource: 'Whisper → {lang}', noTracksForTr: 'Generate Whisper subtitles first.',
+    trSource: 'Whisper → {lang}', noTracksForTr: 'Generate Whisper subtitles first.', trSrtLink: 'Download {file}',
     engArgos: 'Argos (fast)', engLlm3: 'Local LLM 3B', engLlm7: 'Local LLM 7B (best quality)',
     trEngineTip: 'Argos: small models (~100 MB per language), fast, decent quality. Local LLM (mlx-lm, Apple Silicon Macs only): understands context and translates better but is slower; the first run downloads ~2 GB (3B) or ~4.5 GB (7B).',
     burnGen: 'Burn karaoke into the video', burnGenTip: 'Creates a new “(karaoke).mp4” with the highlighted subtitle drawn inside the picture on a dark box. Re-encodes the video (slow) and uses the source chosen in the subtitle selector; the final video is untouched.',
@@ -4029,10 +4048,12 @@ async function handleJob(job) {
   if (job.kind === 'split' && !job.returncode) { const m = /^OK: (.+)$/.exec(job.line || ''); $('#ytHint').textContent = t('splitDone', { n: m ? m[1] : '' }); }
   if (job.kind === 'download-mp4' && !job.returncode) { const m = /^OK: (.+?)( \(|$)/.exec(job.line || ''); $('#ytHint').textContent = t('mp4Done', { file: m ? m[1] : '' }); }
   if (job.kind === 'download' && !job.returncode) { const m = /^OK: (.+?)( \(|$)/.exec(job.line || ''); $('#ytHint').textContent = t('mp3Done', { file: m ? m[1] : '' }); }
-  if (job.kind === 'translate' && !job.returncode) {
+  if (job.kind === 'translate' && !job.returncode && !job.cancelled) {
     const lang = $('#trLang').value;
     await loadWhisperTr(lang); syncTrOptions();
     subSource.value = 'tr:' + lang; store.set('mp3cover:subsrc', subSource.value); $('#subShow').checked = true; rebuildCues();
+    const made = (S.translated_srt || []).find(item => item.lang === lang);
+    if (made) triggerDownload(made.file);          // «<proyecto>_<idioma>.srt» is saved as soon as it is ready
   }
   if (job.kind.startsWith('subs') && !job.returncode) { subSource.value = 'whisper'; store.set('mp3cover:subsrc', 'whisper'); $('#subShow').checked = true; }
   cuesKey = '';
@@ -4054,6 +4075,12 @@ function showProgressTop() {
   if (!$('#jobLine').textContent) $('#jobLine').textContent = t('started');
   const reduce = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
   (document.querySelector('.jobwrap') || banner).scrollIntoView({ behavior: reduce ? 'auto' : 'smooth', block: 'start' });
+}
+
+// Saves a file served by this app through the browser's download mechanism.
+function triggerDownload(file) {
+  const link = Object.assign(document.createElement('a'), { href: encodeURI(file), download: file });
+  document.body.append(link); link.click(); link.remove();
 }
 
 async function startJob(path, body, buttonKey = taskKeyForRequest(path, body)) {
@@ -4902,6 +4929,12 @@ function render() {
   cnt.textContent = t('idxCount', { n: len.toLocaleString(uiLang === 'en' ? 'en-US' : 'es-ES'), max: MAX });
   cnt.className = 'count ' + (len > MAX ? 'over' : len >= MAX * 0.9 ? 'warn' : 'ok');
   $('#idxCountHint').textContent = len > MAX ? t('idxOver', { n: len - MAX }) : len >= MAX * 0.9 ? t('idxNear', { max: MAX }) : '';
+  const trLinks = $('#trSrtLinks');
+  trLinks.textContent = '';
+  (S.translated_srt || []).forEach(item => {
+    const a = Object.assign(document.createElement('a'), { href: encodeURI(item.file), download: item.file, textContent: t('trSrtLink', { file: item.file }) });
+    trLinks.append(a, ' ');
+  });
   const srt = $('#srtLink');
   srt.hidden = !(S.srt && S.srt.file);
   if (!srt.hidden) { srt.href = encodeURI(S.srt.file); srt.textContent = t('srtLink', { file: S.srt.file, done: S.srt.done, total: S.srt.total }); }

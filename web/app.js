@@ -1,5 +1,5 @@
 import {
-  KARAOKE_YELLOW, baseName, insertChapterLine, leadingPage, pageForTime, chapterIndexAt, chaptersToText, cueWords, detectChapters, formatTime, karaokeStates,
+  KARAOKE_YELLOW, baseName, exportFileName, insertChapterLine, leadingPage, pageForTime, chapterIndexAt, chaptersToText, cueWords, detectChapters, formatTime, karaokeStates,
   layoutWords, locateCue, modelFor, parseChapters, parseSubtitles, pickRecorderMime, toAss, toSrt, toVtt,
   translationPlan, wordsToCues, wrapText,
 } from './core.js';
@@ -330,7 +330,7 @@ function download(name, text, type = 'text/plain') {
   document.body.append(a); a.click(); a.remove();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
-const exportName = ext => `${baseName(state.file ? state.file.name : 'audiocover')}${state.track === 'orig' ? '' : '.' + state.track}.${ext}`;
+const exportName = ext => exportFileName(baseName(state.file ? state.file.name : 'audiocover'), state.track, ext);
 $('dlSrt').onclick = () => download(exportName('srt'), toSrt(cues()), 'application/x-subrip');
 $('dlVtt').onclick = () => download(exportName('vtt'), toVtt(cues()), 'text/vtt');
 $('dlAss').onclick = () => download(exportName('karaoke.ass'), toAss(cues(), { width: W, height: H }));
@@ -430,6 +430,7 @@ $('translate').onclick = async () => {
     }
     const translated = state.tracks.orig.map((c, i) => ({ start: c.start, end: c.end, text: texts[i] || c.text }));
     setTracks({ [dst]: translated }, dst);
+    download(exportName('srt'), toSrt(translated), 'application/x-subrip');   // saved as soon as it is ready
     showJob(t('done'), 100); setTimeout(hideJob, 2500);
   } catch (error) { showJob(t('failed', { e: error.message || error }), 100); }
   finally { setBusy(button, false); state.job = null; }

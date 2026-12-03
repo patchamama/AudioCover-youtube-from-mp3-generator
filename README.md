@@ -38,7 +38,7 @@ Drop MP3s (and optional MP4s) in a folder, run one script, and get a local web a
 | **YouTube index** | `youtube-index.txt` with timestamps, ready to paste in the description (5,000-character counter included). |
 | **Whisper titles & subtitles** | Titles are read from the first seconds of each track; full subtitles with per-word timing. Apple Silicon uses MLX on the GPU, other machines use faster-whisper. |
 | **Chapter detection** | Finds *Capítulo / Chapter / Kapitel* headings in the transcript and aligns the chapter file, ignoring case, accents and double spaces. |
-| **Translated subtitles** | Same timings as the original. Choose **Argos Translate** (fast, small) or a **local LLM** (Qwen2.5 3B/7B via `mlx-lm`, better quality, Apple Silicon only). |
+| **Translated subtitles** | Saved as `<project>_es.srt`, `<project>_de.srt`, `<project>_en.srt`… and downloaded automatically when ready, with a download link kept in the page. Same timings as the original. Choose **Argos Translate** (fast, small) or a **local LLM** (Qwen2.5 3B/7B via `mlx-lm`, better quality, Apple Silicon only). |
 | **Karaoke highlighting** | Centered subtitles on a dark box with the spoken word highlighted — live in the viewer, as a `.ass` file for VLC/mpv, or burned into a new MP4. |
 | **PDF pages in sync** | If the media folder has PDFs, pick one from a list and show its pages while each track plays. Names that start with digits (`010_Audio_…`) are read as book page numbers; one global offset (for example the preface pages) maps them to the real PDF page. With the option on, the page is also drawn as the cover of each track in the final MP4. |
 | **Readable transcripts** | Export plain text or Markdown without timestamps; chapter lines become headings. |

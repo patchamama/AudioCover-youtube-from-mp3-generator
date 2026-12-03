@@ -49,7 +49,7 @@ class TranslationTests(Base):
         saved = json.loads((self.root / '.mp3cover/subs-tr/en/book.json').read_text())
         self.assertEqual(saved['segments'], [[0, 2, '[en] Hola mundo.'], [3.5, 5, '[en] Adiós.']])
         self.assertEqual(calls, [('es', 'en')])
-        srt = (self.root / 'final.en.srt').read_text()
+        srt = (self.root / 'final_en.srt').read_text()
         self.assertIn('00:01:40,000 --> 00:01:42,000\n[en] Hola mundo.', srt)
         self.assertEqual(self.app.translation_langs(self.root), ['en'])
         self.assertFalse((self.root / 'final.srt').exists())
@@ -452,3 +452,53 @@ class ArgosStaleCacheTests(Base):
         with self.assertRaises(Exception) as caught:
             self.app.argos_translate(['hola'], 'de', 'fr')         # no package exists for French
         self.assertNotIn("'NoneType'", str(caught.exception))
+
+
+class TranslatedSrtNamingTests(Base):
+    def test_translated_srt_is_named_project_underscore_language(self):
+        self.assertEqual(self.app.srt_name('Mi libro.mp4'), 'Mi libro.srt')
+        self.assertEqual(self.app.srt_name('Mi libro.mp4', 'es'), 'Mi libro_es.srt')
+        self.assertEqual(self.app.srt_name('Mi libro.mp4', 'de'), 'Mi libro_de.srt')
+
+    def test_existing_translations_are_listed_and_legacy_names_renamed(self):
+        (self.root / 'book_en.srt').write_text('1\n')
+        (self.root / 'book.de.srt').write_text('legacy')                # old naming: must become book_de.srt
+        (self.root / 'book.srt').write_text('original')                  # the Whisper SRT is not a translation
+        (self.root / 'book.es.srt').write_text('old'); (self.root / 'book_es.srt').write_text('new')   # both: keep new
+        found = self.app.translated_srt_files(self.root, 'book.mp4')
+        self.assertEqual(found, [{'lang': 'de', 'file': 'book_de.srt'}, {'lang': 'en', 'file': 'book_en.srt'},
+                                 {'lang': 'es', 'file': 'book_es.srt'}])
+        self.assertEqual((self.root / 'book_de.srt').read_text(), 'legacy')
+        self.assertFalse((self.root / 'book.de.srt').exists())
+        self.assertEqual((self.root / 'book_es.srt').read_text(), 'new')   # never overwritten
+        self.assertEqual((self.root / 'book.srt').read_text(), 'original')
+
+    def test_state_exposes_translated_srt_for_the_download_links(self):
+        (self.root / '.mp3cover').mkdir(exist_ok=True)
+        (self.root / 'a.mp3').write_bytes(b'x')
+        final = self.app.final_name_for(self.root)
+        (self.root / (Path(final).stem + '_es.srt')).write_text('1\n')
+        state = self.app.build_state(self.root, final)
+        self.assertEqual([i['lang'] for i in state['translated_srt']], ['es'])
+
+    def run_js(self, body):
+        html = SOURCE.split("cat <<'HTMLEOF'\n", 1)[1].split('\nHTMLEOF', 1)[0]
+        fn = 'function triggerDownload' + html.split('function triggerDownload', 1)[1].split('async function startJob', 1)[0]
+        harness = r'''
+const assert = require('node:assert/strict');
+const clicks = [], appended = [];
+const document = { createElement: () => ({ click() { clicks.push([this.href, this.download]); }, remove() {} }), body: { append: a => appended.push(a) } };
+''' + fn + body
+        r = subprocess.run(['node', '-e', harness], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+
+    def test_download_helper_saves_the_file_with_its_own_name(self):
+        self.run_js("triggerDownload('Mi libro_es.srt'); assert.deepEqual(clicks, [['Mi%20libro_es.srt', 'Mi libro_es.srt']]);")
+
+    def test_viewer_downloads_automatically_when_a_translation_finishes(self):
+        html = SOURCE.split("cat <<'HTMLEOF'\n", 1)[1].split('\nHTMLEOF', 1)[0]
+        block = html.split("job.kind === 'translate'", 1)[1].split("job.kind.startsWith('subs')", 1)[0]
+        self.assertIn('translated_srt', block)
+        self.assertIn('triggerDownload(made.file)', block)
+        self.assertIn('!job.cancelled', html.split("job.kind === 'translate'", 1)[1][:80])   # not after a stop
+        self.assertIn('id="trSrtLinks"', html)

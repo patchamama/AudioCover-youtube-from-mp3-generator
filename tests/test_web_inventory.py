@@ -30,7 +30,7 @@ FEATURES = {
     'translation in the browser (opus-mt, pivot through English)': {
         'core_exports': ['translationPlan', 'modelFor'], 'html_ids': ['translate', 'trLang']},
     'SRT / VTT import and export, ASS karaoke': {
-        'core_exports': ['parseSubtitles', 'toSrt', 'toVtt', 'toAss'], 'html_ids': ['subFile', 'dlSrt', 'dlVtt', 'dlAss']},
+        'core_exports': ['parseSubtitles', 'toSrt', 'toVtt', 'toAss', 'exportFileName'], 'html_ids': ['subFile', 'dlSrt', 'dlVtt', 'dlAss']},
     'chapters: text list, detection from subtitles': {
         'core_exports': ['parseChapters', 'chaptersToText', 'detectChapters', 'chapterIndexAt'],
         'html_ids': ['chapterText', 'detectChapters']},

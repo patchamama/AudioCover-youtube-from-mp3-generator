@@ -252,4 +252,7 @@ export function insertChapterLine(text, time, page, title = '') {
   return chaptersToText(list);
 }
 
+/** "<base>.srt" for the original, "<base>_<lang>.srt" for a translation (e.g. project_es.srt). */
+export const exportFileName = (base, track, ext) => `${base}${!track || track === 'orig' ? '' : '_' + track}.${ext}`;
+
 export const baseName = file => String(file || 'audio').replace(/\.[^.]+$/, '');
