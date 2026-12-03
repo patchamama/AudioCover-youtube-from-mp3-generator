@@ -53,10 +53,28 @@
       </div>
     </section>
 
+    <section class="card" id="pdfCard">
+      <h2 data-i18n="pdfTitle">PDF</h2>
+      <label class="field"><span data-i18n="pdfFile">PDF file (optional)</span>
+        <input type="file" id="pdfFile" accept="application/pdf,.pdf"></label>
+      <div class="checks"><label><input type="checkbox" id="pdfShow" disabled> <span data-i18n="pdfShow">Show PDF pages while playing (also in the recorded video)</span></label></div>
+      <div class="row">
+        <label class="inline" data-i18n-title="pdfOffsetTip" title=""><span data-i18n="pdfOffset">Global offset (PDF page = track page + offset)</span>
+          <span class="stepper"><button id="pdfOffsetMinus" aria-label="-1">-</button><input type="number" id="pdfOffset" value="0" step="1" min="-9999" max="9999"><button id="pdfOffsetPlus" aria-label="+1">+</button></span></label>
+      </div>
+      <p class="muted" id="pdfInfo"></p>
+    </section>
+
     <section class="card">
       <h2 data-i18n="chapters">Chapters</h2>
-      <textarea id="chapterText" rows="4" spellcheck="false" placeholder="00:00:00 Opening&#10;00:12:30 Chapter 1"></textarea>
+      <textarea id="chapterText" rows="4" spellcheck="false" placeholder="00:00:00 001 Opening&#10;00:12:30 010 Unit 1"></textarea>
       <div class="row"><button id="detectChapters" data-i18n="detect" disabled>Detect from subtitles</button></div>
+      <p class="muted" data-i18n="trackHint">Each line is a track: time, then an optional page number, then the title. The page is the one shown from the PDF while the track plays.</p>
+      <div class="row">
+        <label class="inline"><span data-i18n="trackPage">Page</span><input type="number" id="trackPage" min="0" max="99999" style="width:5.5em"></label>
+        <label class="inline grow"><span data-i18n="trackTitle">Track title</span><input type="text" id="trackTitle" maxlength="100"></label>
+        <button id="trackInsert" data-i18n="trackInsert" data-i18n-title="trackInsertTip" title="" disabled>Insert track at current time</button>
+      </div>
     </section>
 
     <section class="card">

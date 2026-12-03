@@ -91,6 +91,29 @@ assert.equal(c.formatTime(3725), '1:02:05'); assert.equal(c.formatTime(65), '1:0
 assert.equal(c.parseTimestamp('1:02:03,5'), 3723.5); assert.equal(c.parseTimestamp('bad'), null);
 ''')
 
+    def test_pdf_page_for_time_uses_track_digits_global_offset_and_file_name(self):
+        self.check(r'''
+const chapters = c.parseChapters('00:00:00 001 Welcome\n00:00:09 004 Next\n00:00:30 Unnumbered');
+assert.deepEqual(c.pageForTime(chapters, 3, 1), {media: 1, real: 2});          // preface of 1 page
+assert.deepEqual(c.pageForTime(chapters, 10, 4), {media: 4, real: 8});
+assert.equal(c.pageForTime(chapters, 31, 0), null);                              // numbered tracks exist: no guess
+assert.deepEqual(c.pageForTime([], 5, 2, '010_unit.mp3'), {media: 10, real: 12});   // file name is the fallback
+assert.deepEqual(c.pageForTime(c.parseChapters('00:00:00 Intro'), 1, 0, '012_x'), {media: 12, real: 12});
+assert.equal(c.pageForTime([], 1, 0, 'plain'), null);
+assert.equal(c.leadingPage('Intro'), null); assert.equal(c.leadingPage('  007 Unit'), 7);
+''')
+
+    def test_insert_track_line_keeps_the_list_sorted_and_replaces_the_same_second(self):
+        self.check(r'''
+let text = '00:00:00 001 Welcome\n00:05:00 004 Later';
+text = c.insertChapterLine(text, 125.7, 12, 'Unit 1');
+assert.equal(text, '00:00:00 001 Welcome\n00:02:05 012 Unit 1\n00:05:00 004 Later');
+text = c.insertChapterLine(text, 125.2, 13, 'Fixed');                              // same second: replaced
+assert.equal(text, '00:00:00 001 Welcome\n00:02:05 013 Fixed\n00:05:00 004 Later');
+assert.equal(c.insertChapterLine('', 3, '', ''), '00:00:03 Track');
+assert.equal(c.insertChapterLine('', 3725, 7, ''), '01:02:05 007');
+''')
+
 
 if __name__ == '__main__':
     unittest.main()

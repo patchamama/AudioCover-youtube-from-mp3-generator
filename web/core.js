@@ -223,4 +223,33 @@ export function pickRecorderMime(isSupported) {
   return hit ? { mime: hit[0], ext: hit[1] } : null;
 }
 
+// ------------------------------------------------------------ PDF pages
+/** Leading digits of a title or file name are its book page ("010 Unit 1" -> 10). */
+export function leadingPage(title) {
+  const match = /^\s*(\d+)/.exec(String(title));
+  return match ? parseInt(match[1], 10) : null;
+}
+
+/**
+ * Page to show at `time`: the current chapter's leading digits (the page the track starts on) plus one
+ * global offset. With no numbered chapters at all, the audio file's own leading digits are used.
+ * Returns {media, real} or null when there is no page for this moment.
+ */
+export function pageForTime(chapters, time, offset = 0, fileName = '') {
+  const i = chapterIndexAt(chapters, time);
+  let media = i >= 0 ? leadingPage(chapters[i].title) : null;
+  if (media === null && !chapters.some(c => leadingPage(c.title) !== null)) media = leadingPage(fileName);
+  return media === null ? null : { media, real: media + offset };
+}
+
+/** Insert (or replace) a track line "HH:MM:SS 010 Title" keeping the list sorted by time. */
+export function insertChapterLine(text, time, page, title = '') {
+  const list = parseChapters(text).filter(c => Math.abs(c.start - Math.floor(time)) >= 1);
+  const label = [page !== null && page !== undefined && page !== '' ? String(page).padStart(3, '0') : '', String(title).trim()]
+    .filter(Boolean).join(' ') || 'Track';
+  list.push({ start: Math.floor(time), title: label });
+  list.sort((a, b) => a.start - b.start);
+  return chaptersToText(list);
+}
+
 export const baseName = file => String(file || 'audio').replace(/\.[^.]+$/, '');

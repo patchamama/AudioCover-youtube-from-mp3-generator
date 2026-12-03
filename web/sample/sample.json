@@ -1,7 +1,7 @@
 {
  "title": "AudioCover sample",
  "lang": "en",
- "chapters": "00:00:00 Chapter 1. Welcome to AudioCover.\n00:00:09 Chapter 2. The words you hear are highlighted one",
+ "chapters": "00:00:00 001 Welcome to AudioCover\n00:00:09 002 The words you hear are highlighted",
  "cues": [
   {
    "start": 0,
@@ -293,5 +293,9 @@
     }
    ]
   }
- ]
+ ],
+ "pdf": {
+  "file": "sample/sample.pdf",
+  "offset": 1
+ }
 }
