@@ -79,7 +79,7 @@ NO_WHISPER="${NO_WHISPER:-0}"
 # Si es 1 se conservan los nombres de archivo y no se generan títulos con Whisper
 # (vacío/0 = generarlos).
 KEEP_NAMES="${KEEP_NAMES:-}"
-VIEWER_MARK="mp3cover-viewer:37"  # debe coincidir con <meta name="generator"> del HTML
+VIEWER_MARK="mp3cover-viewer:38"  # debe coincidir con <meta name="generator"> del HTML
 
 PORT=8765
 SERVE=1
@@ -720,6 +720,158 @@ def render_pdf_page(pdf_path, number, out_png, size=(1280, 720)):
     canvas.paste(image, ((size[0] - image.width) // 2, (size[1] - image.height) // 2))
     canvas.save(out_png, "PNG")
     return True
+
+
+# ------------------------------------------------- PDF enriquecido (enlaces a los audios en el margen)
+ENRICHED_SUFFIX = "_enriquecido"
+ENRICH_MARK = b"/AudioCoverEnriched"
+
+
+def label_from_stem(stem):
+    """Nombre del audio sin el número de página inicial: «010_Audio_2.8_LB» -> «Audio 2.8 LB»."""
+    return re.sub(r"\s+", " ", re.sub(r"^\d+[\s_.\-]*", "", stem).replace("_", " ")).strip()
+
+
+def link_service(url):
+    host = (urlparse(url).netloc or "").lower()
+    if "spotify" in host:
+        return "spotify"
+    if "youtu" in host:
+        return "youtube"
+    return "link"
+
+
+def enrich_plan(folder, final_name, yt_id=""):
+    """{página real del PDF: [ {label, url, kind} ]} para insertar en el PDF.
+    - Cada pista cuyo nombre empieza por dígitos: enlace a su sección del vídeo en YouTube
+      (https://youtu.be/<id>?t=<segundos>) si hay id; si no, al archivo local: el .mp3 si existe
+      (no el MP4 generado de él) o, si la pista es un vídeo, ese vídeo.
+    - Cada .txt que solo contiene un enlace (Spotify, YouTube, ejercicios en línea) con dígitos al inicio."""
+    offset = load_pdf_opts(folder)["offset"]
+    order = effective_order(folder)
+    built = load_json(folder / STATE / "built.json") or {}
+    starts = {t["name"]: t["start"] for t in built.get("tracks", [])}
+    if yt_id:
+        running = 0.0
+        for stem in order:   # sin vídeo final construido: se estima sumando duraciones en orden
+            starts.setdefault(stem, running)
+            running = starts[stem] + duration_of(source_media(folder, stem))
+    plan = {}
+    for stem in order:
+        page = media_page(stem)
+        if page is None:
+            continue
+        if yt_id:
+            item = {"kind": "youtube", "url": f"https://youtu.be/{yt_id}?t={int(starts.get(stem, 0))}"}
+        else:
+            # el audio original (.mp3) si existe; solo las pistas que son vídeo enlazan su vídeo,
+            # nunca el MP4 generado a partir de un MP3
+            item = {"kind": "local", "url": source_media(folder, stem).resolve().as_uri()}
+        plan.setdefault(page + offset, []).append(dict(item, label=label_from_stem(stem) or stem))
+    for stem, url in link_files(folder, with_downloaded=True):
+        page = media_page(stem)
+        if page is None:
+            continue
+        service = link_service(url)
+        name = {"spotify": "Spotify", "youtube": "YouTube"}.get(service, "Link")
+        plan.setdefault(page + offset, []).append(
+            {"kind": service, "url": url, "label": f"{name}: {label_from_stem(stem) or stem}"})
+    return plan
+
+
+def enriched_pdf_path(folder, pdf_name):
+    """«<pdf>_enriquecido.pdf». Se reemplaza un PDF enriquecido generado por esta app, pero nunca uno que
+    no lo sea (p. ej. hecho a mano): en ese caso se usa «… (2).pdf», «… (3).pdf»."""
+    stem = Path(pdf_name).stem
+    for n in range(1, 100):
+        path = folder / (f"{stem}{ENRICHED_SUFFIX}.pdf" if n == 1 else f"{stem}{ENRICHED_SUFFIX} ({n}).pdf")
+        if not path.exists() or ENRICH_MARK in path.read_bytes():
+            return path
+    raise ValueError("Too many enriched PDFs")
+
+
+def enriched_pdf_files(folder, pdf_name):
+    stem = Path(pdf_name).stem if pdf_name else ""
+    return sorted(p.name for p in folder.glob("*.pdf")
+                  if stem and p.name.startswith(stem + ENRICHED_SUFFIX) and not p.name.startswith("."))
+
+
+def write_enriched_pdf(src, plan, out, check=lambda: None, progress=lambda fraction, line: None):
+    """Copia el PDF añadiendo, a la derecha de cada página con enlaces, una etiqueta vertical clicable por enlace.
+    Esas páginas se ensanchan lo justo para que las etiquetas queden fuera del contenido (nunca lo tapan).
+    El original no se modifica. Devuelve {"pages", "links", "skipped"} (páginas del plan que no existen)."""
+    try:
+        import pypdf  # noqa: F401
+        import reportlab  # noqa: F401
+    except ImportError:
+        ensure_ca_bundle()
+        subprocess.run([sys.executable, "-m", "pip", "install", "--quiet", "pypdf", "reportlab"], check=True)
+    import io
+    import pypdf
+    from pypdf import PdfReader, PdfWriter, Transformation
+    from pypdf.annotations import Link
+    from reportlab.pdfbase.pdfmetrics import stringWidth
+    from reportlab.pdfgen import canvas
+
+    colors = {"youtube": ((1, .93, .93), (.7, 0, 0)), "local": ((.92, .95, 1), (0, .2, .6)),
+              "spotify": ((.9, 1, .92), (0, .45, .15)), "link": ((.95, .95, .95), (.25, .25, .25))}
+    writer = PdfWriter(clone_from=PdfReader(str(src)))
+    total, pages, links, skipped = len(writer.pages), 0, 0, []
+    numbers = sorted(plan)
+    for k, number in enumerate(numbers):
+        check()
+        progress(k / max(1, len(numbers)), f"PDF page {number} ({k + 1}/{len(numbers)})")
+        if not 1 <= number <= total:
+            skipped.append(number)
+            continue
+        page = writer.pages[number - 1]
+        if page.get("/Rotate", 0):
+            page.transfer_rotation_to_content()
+        box = page.mediabox
+        left, bottom, width, height = float(box.left), float(box.bottom), float(box.width), float(box.height)
+        items = plan[number]
+        strip, font = 11.0, 6.6
+        extra = len(items) * strip + 6          # new strip of paper on the right, outside the page content
+        for name in ("mediabox", "cropbox"):
+            edge = getattr(page, name)
+            setattr(page, name, pypdf.generic.RectangleObject(
+                [float(edge.left), float(edge.bottom), float(edge.right) + extra, float(edge.top)]))
+        total_width = width + extra
+        buffer = io.BytesIO()
+        pen = canvas.Canvas(buffer, pagesize=(total_width, height))
+        for i, item in enumerate(items):
+            text = item["label"].encode("latin-1", "replace").decode("latin-1")
+            while stringWidth(text, "Helvetica", font) > min(300, height * 0.45) and len(text) > 4:
+                text = text[:-2].rstrip() + "…" if not text.endswith("…") else text[:-2] + "…"
+            text_width = stringWidth(text, "Helvetica", font)
+            x, y = width + 3 + i * strip, 22.0
+            background, foreground = colors.get(item["kind"], colors["link"])
+            pen.saveState()
+            pen.setFillColorRGB(*background); pen.setStrokeColorRGB(*foreground); pen.setLineWidth(.4)
+            pen.roundRect(x, y - 3, strip - 1.5, text_width + 8, 2, stroke=1, fill=1)
+            pen.setFillColorRGB(*foreground)
+            pen.translate(x + strip - 1.5 - (strip - 1.5 - font * 0.72) / 2, y + 1)
+            pen.rotate(90)
+            pen.setFont("Helvetica", font)
+            pen.drawString(0, 0, text)
+            pen.restoreState()
+            rect = (left + x, bottom + y - 3, left + x + strip - 1.5, bottom + y - 3 + text_width + 8)
+            writer.add_annotation(page_number=number - 1, annotation=Link(rect=rect, url=item["url"]))
+            links += 1
+        pen.save()
+        buffer.seek(0)
+        page.merge_transformed_page(PdfReader(buffer).pages[0], Transformation().translate(left, bottom))
+        pages += 1
+    writer.add_metadata({ENRICH_MARK.decode(): "1"})
+    partial = Path(str(out) + ".partial")
+    try:
+        with open(partial, "wb") as handle:
+            writer.write(handle)
+        os.replace(partial, out)
+    finally:
+        partial.unlink(missing_ok=True)
+    progress(1.0, "OK")
+    return {"pages": pages, "links": links, "skipped": skipped}
 
 
 def cmd_pdf_cover(args):
@@ -1555,7 +1707,9 @@ def build_state(folder, final_name):
         "index_opts": opts,
         "cover_opts": load_cover_opts(folder),
         "translated_srt": translated_srt_files(folder, final_name),
-        "pdf": dict(load_pdf_opts(folder), files=pdf_files(folder)),
+        "pdf": dict(load_pdf_opts(folder), files=pdf_files(folder),
+                    enriched=enriched_pdf_files(folder, load_pdf_opts(folder)["file"]),
+                    yt_id=yt_id_from(load_yt_url(folder) or "") or ""),
         "karaoke": karaoke_files(folder, final_name),
         "translations": translation_langs(folder),
         "total": (built or {}).get("total", 0),
@@ -2537,6 +2691,29 @@ def _translate_task(self, job, stems, lang, engine="argos"):
 App.task_translate = _translate_task
 
 
+def _enrich_pdf_task(self, job):
+    opts = load_pdf_opts(self.folder)
+    if not opts["file"]:
+        raise ValueError("Choose a PDF first")
+    yt_id = yt_id_from(load_yt_url(self.folder) or "") or ""
+    plan = enrich_plan(self.folder, self.final, yt_id)
+    if not plan:
+        raise ValueError("No tracks or link files start with a page number")
+    out = enriched_pdf_path(self.folder, opts["file"])
+
+    def report(fraction, line):
+        job.percent = min(99.9, fraction * 100)
+        job.line = line
+    stats = write_enriched_pdf(self.folder / opts["file"], plan, out, job.check, report)
+    job.percent = 100
+    note = f"; no such page: {stats['skipped']}" if stats["skipped"] else ""
+    job.line = f"OK: {out.name} ({stats['links']} links on {stats['pages']} pages, " \
+               f"{'YouTube' if yt_id else 'local'} links{note})"
+
+
+App.task_enrich_pdf = _enrich_pdf_task
+
+
 def _burn_task(self, job, lang):
     def report(fraction, line):
         job.percent = min(99.9, fraction * 100)
@@ -3006,6 +3183,12 @@ class Handler(BaseHTTPRequestHandler):
             if not app.start("translate", lambda job: app.task_translate(job, targets, lang, engine)):
                 return self._error(409, "ya hay un proceso en curso", "a task is already running")
             return self._json(app.job.snapshot())
+        if path == "/api/pdf/enrich":
+            if not load_pdf_opts(folder)["file"]:
+                return self._error(409, "elige antes un PDF", "choose a PDF first")
+            if not app.start("pdf-enrich", app.task_enrich_pdf):
+                return self._error(409, "ya hay un proceso en curso", "a task is already running")
+            return self._json(app.job.snapshot())
         if path == "/api/karaoke/burn":
             lang = data.get("lang") or ""
             if lang and lang not in TRANSLATE_LANGS:
@@ -3317,7 +3500,7 @@ cat <<'HTMLEOF'
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="generator" content="mp3cover-viewer:37">
+<meta name="generator" content="mp3cover-viewer:38">
 <title>Visor de pistas</title>
 <style>
 :root { --bg:#f6f7f9; --panel:#fff; --text:#1d2330; --muted:#697386; --line:#dfe3ea; --accent:#2563eb; --accent-text:#fff; --now:#d3e2ff; --warn:#fff4d6; --warn-line:#e8c766; --code:#f1f3f7; --row-a:#ffffff; --row-b:#f1f2f5; --row-hover:#e7e9ee; --row-now:#fff1cc; --row-line:#d9dce3; }
@@ -3568,6 +3751,11 @@ a.btnlike { display:inline-block; font:inherit; color:var(--accent-text); backgr
           <span class="stepper"><button id="pdfOffsetMinus" aria-label="-1">-</button><input type="number" id="pdfOffset" value="0" step="1" min="-9999" max="9999" aria-label="Page offset"><button id="pdfOffsetPlus" aria-label="+1">+</button></span></label>
         <button id="pdfSyncHere" data-i18n="pdfSyncHere" data-i18n-title="pdfSyncTip" title="">Use viewed page for this track</button>
       </div>
+      <div class="row" id="pdfEnrichRow" hidden>
+        <button id="pdfEnrich" data-i18n="pdfEnrich" data-i18n-title="pdfEnrichTip" title="">Generate PDF with links</button>
+        <span class="muted" id="pdfEnrichInfo"></span>
+      </div>
+      <p class="muted" id="pdfEnrichedLinks"></p>
       <div id="pdfStage" hidden>
         <div class="pdf-bar"><button id="pdfPrev" class="icon" aria-label="Previous page">&#8249;</button><span id="pdfInfo" class="muted"></span><button id="pdfNext" class="icon" aria-label="Next page">&#8250;</button></div>
         <div class="pdf-wrap"><canvas id="pdfCanvas"></canvas></div>
@@ -3771,6 +3959,8 @@ const I18N = {
     ytMp3: 'Descargar como MP3', ytMp3Tip: 'Descarga el audio del vídeo a esta carpeta como MP3 para poder usar Whisper (títulos, subtítulos e índice)', mp3Done: 'MP3 guardado: {file}. Pulsa «Reconstruir vídeo» para generar el MP4, los títulos y el índice.',
     welcomeTitle: 'No hay MP3 ni MP4 en esta carpeta', welcomeText: 'Pega la URL de un vídeo de YouTube para trabajar con él: reproductor, subtítulos y transcripción.', welcomeOpen: 'Abrir', foldersTitle: 'Carpetas con MP3/MP4', folderOpen: 'Procesar', folderReopen: 'Reabrir', folderTracks: '{n} pistas', folderDone: 'procesada', welcomeNoApi: 'Hace falta el servidor para trabajar con una URL: ejecuta el script.',
     idxCount: '{n} / {max} caracteres', idxOver: 'Supera el máximo de YouTube en {n} caracteres: desactiva el nombre de archivo o la duración.', idxNear: 'Cerca del máximo de YouTube ({max}).',
+    pdfEnrich: 'Generar PDF con enlaces', pdfEnrichTip: 'Crea «<pdf>_enriquecido.pdf» con una etiqueta clicable por audio en el margen derecho de su página (sin el número de página inicial) y los enlaces de los .txt (Spotify, YouTube, ejercicios). El PDF original no se modifica.',
+    pdfEnrichYt: 'Los enlaces apuntan al vídeo de YouTube {id} en el segundo de cada pista.', pdfEnrichLocal: 'Sin id de YouTube: los enlaces apuntan a los archivos locales (el .mp3 de cada pista, o su vídeo).', pdfEnrichedLink: 'Abrir {file}',
     pdfTitle: 'PDF', pdfFile: 'PDFs de esta carpeta', pdfShow: 'Mostrar las páginas del PDF mientras suena (también en el vídeo final)', pdfNone: '(ninguno)',
     pdfOffset: 'Desfase global del PDF (página del PDF = número del medio + desfase)', pdfOffsetTip: 'Un único valor para todo el PDF: las páginas de prefacio que lo desplazan. Con 4 páginas de prefacio el audio 010 está en la página 14, desfase 4.',
     pdfSyncHere: 'Usar la página mostrada para esta pista', pdfSyncTip: 'Navega con ‹ › hasta la página correcta y pulsa aquí: se calcula el desfase.',
@@ -3850,6 +4040,8 @@ const I18N = {
     ytMp3: 'Download as MP3', ytMp3Tip: 'Downloads the video’s audio to this folder as an MP3 so you can use Whisper (titles, subtitles and index)', mp3Done: 'MP3 saved: {file}. Press “Rebuild video” to generate the MP4, the titles and the index.',
     welcomeTitle: 'There are no MP3 or MP4 files in this folder', welcomeText: 'Paste a YouTube video URL to work with it: player, subtitles and transcript.', welcomeOpen: 'Open', foldersTitle: 'Folders with MP3/MP4', folderOpen: 'Process', folderReopen: 'Reopen', folderTracks: '{n} tracks', folderDone: 'processed', welcomeNoApi: 'The server is needed to work with a URL: run the script.',
     idxCount: '{n} / {max} characters', idxOver: 'Over the YouTube limit by {n} characters: turn off the file name or the duration.', idxNear: 'Close to the YouTube limit ({max}).',
+    pdfEnrich: 'Generate PDF with links', pdfEnrichTip: 'Creates “<pdf>_enriquecido.pdf” with one clickable label per audio in the right margin of its page (without the leading page number) plus the links from the .txt files (Spotify, YouTube, exercises). The original PDF is not modified.',
+    pdfEnrichYt: 'Links point to YouTube video {id} at each track’s second.', pdfEnrichLocal: 'No YouTube id: links point to the local files (each track’s .mp3, or its video).', pdfEnrichedLink: 'Open {file}',
     pdfTitle: 'PDF', pdfFile: 'PDFs in this folder', pdfShow: 'Show PDF pages while playing (also in the final video)', pdfNone: '(none)',
     pdfOffset: 'Global PDF offset (PDF page = media number + offset)', pdfOffsetTip: 'One value for the whole PDF: the preface pages that shift it. With 4 preface pages, audio 010 is on page 14, offset 4.',
     pdfSyncHere: 'Use viewed page for this track', pdfSyncTip: 'Browse with ‹ › to the right page and press here: the offset is calculated.',
@@ -3963,7 +4155,7 @@ function taskKeyForRequest(path, body = {}) {
   if (path === '/api/yt/split') return body.kind === 'mp4' ? 'splitMp4' : 'splitMp3';
   return ({ '/api/rebuild': 'rebuild', '/api/subs/all': 'genAll', '/api/yt/mp3': 'ytMp3',
     '/api/yt/mp4': 'ytMp4', '/api/index/chapters': 'fixChapters',
-    '/api/index/regenerate': 'regenIndex', '/api/subs/translate': 'trGen', '/api/karaoke/burn': 'burnGen' })[path] || '';
+    '/api/index/regenerate': 'regenIndex', '/api/subs/translate': 'trGen', '/api/karaoke/burn': 'burnGen', '/api/pdf/enrich': 'pdfEnrich' })[path] || '';
 }
 
 function syncTaskSpinners() {
@@ -5197,10 +5389,17 @@ function renderPdfCard() {
   sel.value = o.file; sel.disabled = !api;
   $('#pdfShow').checked = o.show; $('#pdfShow').disabled = !api || !o.file;
   $('#pdfControls').hidden = !o.file;
+  $('#pdfEnrichRow').hidden = !o.file; $('#pdfEnrich').disabled = !api || !!S.busy || !o.file;
+  $('#pdfEnrichInfo').textContent = o.file ? (o.yt_id ? t('pdfEnrichYt', { id: o.yt_id }) : t('pdfEnrichLocal')) : '';
+  const made = $('#pdfEnrichedLinks'); made.textContent = '';
+  (o.enriched || []).forEach(file => {
+    made.append(Object.assign(document.createElement('a'), { href: encodeURI(file), target: '_blank', rel: 'noopener', textContent: t('pdfEnrichedLink', { file }) }), ' ');
+  });
   if (document.activeElement !== $('#pdfOffset')) $('#pdfOffset').value = o.offset;
   syncPdf(pdfNow);
 }
 
+$('#pdfEnrich').onclick = () => startJob('/api/pdf/enrich', {});
 $('#pdfFile').onchange = e => { pdfViewed = null; pdfManualFor = ''; savePdf({ pdf_file: e.target.value }); };
 $('#pdfShow').onchange = async e => { await savePdf({ pdf_show: e.target.checked }); rebuildCoversIfDirty(); };
 const setPdfOffset = value => {

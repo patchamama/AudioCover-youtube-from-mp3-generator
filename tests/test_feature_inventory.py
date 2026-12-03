@@ -84,6 +84,11 @@ FEATURES = {
     'PDF page drawn into each track cover of the final video': {
         'python': ['pdf_page_for_track', 'render_pdf_page', 'cmd_pdf_cover', 'cmd_pdf_stamp'], 'bash': ['pdf_stamp_for'],
         'text': ['pdf-cover', 'pdf-stamp', 'Portada: página del PDF']},
+    'enriched PDF: audio labels in the right margin with YouTube / local / text-file links': {
+        'python': ['label_from_stem', 'link_service', 'enrich_plan', 'enriched_pdf_path', 'enriched_pdf_files',
+                   'write_enriched_pdf'],
+        'html_ids': ['pdfEnrich', 'pdfEnrichRow', 'pdfEnrichInfo', 'pdfEnrichedLinks'], 'api_routes': ['/api/pdf/enrich'],
+        'text': ['app.task_enrich_pdf', 'App.task_enrich_pdf = _enrich_pdf_task', 'ENRICHED_SUFFIX = "_enriquecido"']},
     'YouTube: download, subtitles, split by chapters': {
         'python': ['yt_check', 'task_download', 'task_split', 'fetch_media'],
         'api_routes': ['/api/yt/check', '/api/yt/split', '/api/yt/fetch']},

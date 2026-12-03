@@ -61,7 +61,8 @@ class PdfOptionTests(unittest.TestCase):
         state = self.app.build_state(self.root, 'final.mp4')
         pages = {t['name']: t['page'] for t in state['tracks']}
         self.assertEqual(pages, {'010_Audio': 10, 'plain': None})
-        self.assertEqual(state['pdf'], {'file': 'book.pdf', 'show': False, 'offset': 2, 'files': ['book.pdf']})
+        self.assertEqual(state['pdf'], {'file': 'book.pdf', 'show': False, 'offset': 2, 'files': ['book.pdf'],
+                                        'enriched': [], 'yt_id': ''})
 
 
     def test_pdf_changes_mark_the_video_dirty_only_when_pages_are_shown(self):
