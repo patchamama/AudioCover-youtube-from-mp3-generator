@@ -35,8 +35,15 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: actions/configure-pages@v5
+      - name: Stamp asset versions (cache busting)
+        run: |
+          V="${GITHUB_SHA::7}"
+          mkdir _site && cp -r web/. _site/
+          sed -i "s#src=\"app.js\"#src=\"app.js?v=$V\"#; s#href=\"style.css\"#href=\"style.css?v=$V\"#" _site/index.html
+          sed -i "s#from './core.js'#from './core.js?v=$V'#; s#const ASSET_V = '';#const ASSET_V = '?v=$V';#" _site/app.js
+          grep -q "app.js?v=$V" _site/index.html && grep -q "core.js?v=$V" _site/app.js && grep -q "ASSET_V = '?v=$V'" _site/app.js
       - uses: actions/upload-pages-artifact@v3
         with:
-          path: web
+          path: _site
       - id: deployment
         uses: actions/deploy-pages@v4

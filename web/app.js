@@ -6,6 +6,7 @@ import {
 
 const TRANSFORMERS_URL = 'https://cdn.jsdelivr.net/npm/@huggingface/transformers@3.5.1';
 const W = 1280, H = 720;
+const ASSET_V = ''; // the deploy workflow stamps '?v=<commit>' here so browsers never mix old and new files
 const $ = id => document.getElementById(id);
 
 // ------------------------------------------------------------------- i18n
@@ -274,12 +275,12 @@ async function loadExample() {
   try {
     const get = async (url, as) => { const r = await fetch(url); if (!r.ok) throw new Error(`${url}: ${r.status}`); return r[as](); };
     const [audioBlob, coverBlob, meta] = await Promise.all([
-      get('sample/sample.mp3', 'blob'), get('sample/cover.jpg', 'blob'),
-      get('sample/sample.json', 'json').catch(() => null),
+      get(`sample/sample.mp3${ASSET_V}`, 'blob'), get(`sample/cover.jpg${ASSET_V}`, 'blob').catch(() => null),
+      get(`sample/sample.json${ASSET_V}`, 'json').catch(() => null),
     ]);
     if (meta?.title) { state.title = meta.title; }
     setAudio(new File([audioBlob], 'audiocover-sample.mp3', { type: 'audio/mpeg' }));
-    await setCover(new File([coverBlob], 'cover.jpg', { type: 'image/jpeg' }));
+    try { if (coverBlob) await setCover(new File([coverBlob], 'cover.jpg', { type: 'image/jpeg' })); } catch { /* the default cover is used */ }
     if (meta) {
       $('speechLang').value = meta.lang || 'en';
       $('chapterText').value = meta.chapters || ''; state.chapters = parseChapters(meta.chapters || '');
