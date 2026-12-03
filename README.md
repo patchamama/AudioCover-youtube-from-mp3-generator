@@ -141,6 +141,8 @@ Word times come from Whisper when available; older subtitles fall back to an est
 python3 -m unittest discover -s tests
 ```
 
+`tests/test_feature_inventory.py` lists every feature and every function, element id and API route recorded in `tests/feature_manifest.json`: it fails if one disappears. After a deliberate removal, run `python3 tests/update_manifest.py`.
+
 Some tests need Node.js (viewer logic) and the app's virtualenv (Pillow); they are skipped when unavailable.
 
 ## Project layout

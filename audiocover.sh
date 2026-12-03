@@ -15,7 +15,8 @@
 #   --force        regenerar todos los MP4 aunque estén al día
 #   --regen-html   sobrescribir index.html con la versión de este script
 #
-# Los .mp4 que no tengan .mp3 equivalente se recodifican y se añaden al vídeo final
+# Los .mp4 y .mov que no tengan .mp3 equivalente se recodifican (1280x720, 30 fps,
+# H.264/AAC, giro y HDR normalizados) y se añaden al vídeo final
 # (en el índice aparecen como "Video [nombre]").
 #
 # Los índices Audible con nombre y duración en líneas separadas se convierten
@@ -67,7 +68,7 @@ FINAL_NAME="${FINAL_NAME:-}"
 # Parámetros de compatibilidad (sin B-frames, escala de tiempo común): solo se activan
 # si hay MP4 externos que unir con los generados. Sin ellos se usa la vía rápida.
 COMPAT_ARGS=""
-# Vídeos .mp4 sin .mp3 equivalente: se recodifican a 1280x720 con este fps para poder unirlos.
+# Vídeos .mp4/.mov sin .mp3 equivalente: se recodifican a 1280x720 con este fps para poder unirlos.
 VIDEO_FPS="${VIDEO_FPS:-30}"
 # Título automático: Whisper transcribe los primeros INTRO_SECONDS segundos del
 # audio. Se guarda en <nombre>.title.txt: edítalo y se reutiliza.
@@ -78,7 +79,7 @@ NO_WHISPER="${NO_WHISPER:-0}"
 # Si es 1 se conservan los nombres de archivo y no se generan títulos con Whisper
 # (vacío/0 = generarlos).
 KEEP_NAMES="${KEEP_NAMES:-}"
-VIEWER_MARK="mp3cover-viewer:34"  # debe coincidir con <meta name="generator"> del HTML
+VIEWER_MARK="mp3cover-viewer:35"  # debe coincidir con <meta name="generator"> del HTML
 
 PORT=8765
 SERVE=1
@@ -696,6 +697,7 @@ def title_of(folder, stem):
 
 
 # ------------------------------------------------------- tracks (mp3 and video)
+VIDEO_EXTS = (".mp4", ".mov")  # .mov se recodifica a MP4 antes de unirse
 KARAOKE_SUFFIX = " (karaoke).mp4"  # vídeo con el karaoke incrustado: nunca es una pista
 
 
@@ -704,8 +706,8 @@ def source_stems(folder):
     # AppleDouble files contain macOS metadata, not playable audio or video.
     mp3 = {p.stem for p in folder.glob("*.mp3") if not p.name.startswith("._")}
     legacy = folder / STATE / "final.stamp"  # final.mp4 creado por versiones anteriores
-    videos = {p.stem for p in folder.glob("*.mp4")
-              if not p.name.startswith("._")
+    videos = {p.stem for p in folder.iterdir()
+              if p.is_file() and p.suffix.lower() in VIDEO_EXTS and not p.name.startswith(".")
               and p.stem not in mp3 and p.name != final_name_for(folder)
               and not p.name.endswith(KARAOKE_SUFFIX)
               and not (p.name == "final.mp4" and legacy.exists())}
@@ -753,7 +755,14 @@ def is_video(folder, stem):
 
 
 def source_media(folder, stem):
-    return folder / (f"{stem}.mp4" if is_video(folder, stem) else f"{stem}.mp3")
+    """Archivo original de la pista: .mp3, o el vídeo (.mp4 si existe; si no, .mov)."""
+    if not is_video(folder, stem):
+        return folder / f"{stem}.mp3"
+    for ext in VIDEO_EXTS:
+        for p in (folder / f"{stem}{ext}", folder / f"{stem}{ext.upper()}"):
+            if p.exists():
+                return p
+    return folder / f"{stem}.mp4"
 
 
 def track_mp4_rel(folder, stem):
@@ -2681,25 +2690,28 @@ class Handler(BaseHTTPRequestHandler):
                 pass
 
     def _upload(self):
-        """Recibe un MP3/MP4 en bruto (cuerpo de la petición) y lo guarda en la carpeta del proyecto."""
+        """Recibe un MP3/MP4/MOV en bruto (cuerpo de la petición) y lo guarda en la carpeta del proyecto."""
         app = self.app
         raw = (parse_qs(urlparse(self.path).query).get("name") or [""])[0]
         name = Path(raw).name
         ext = Path(name).suffix.lower()
-        if ext not in (".mp3", ".mp4"):
-            return self._error(400, "solo se admiten archivos .mp3 y .mp4", "only .mp3 and .mp4 files are accepted")
+        if ext not in (".mp3",) + VIDEO_EXTS:
+            return self._error(400, "solo se admiten archivos .mp3, .mp4 y .mov", "only .mp3, .mp4 and .mov files are accepted")
         length = int(self.headers.get("Content-Length") or 0)
         if length <= 0:
             return self._error(400, "archivo vacío", "empty file")
         stem = safe_stem(Path(name).stem, "file")
         # El MP4 que el script genera desde «x.mp3» se llama «x.mp4»: evitar que un archivo
         # subido choque con él (y viceversa).
-        if ext == ".mp4" and (app.folder / f"{stem}.mp3").exists():
+        if ext in VIDEO_EXTS and (app.folder / f"{stem}.mp3").exists():
             stem += " (video)"
-        if ext == ".mp3" and (app.folder / f"{stem}.mp4").exists():
+        if ext == ".mp3" and any((app.folder / f"{stem}{e}").exists() for e in VIDEO_EXTS):
             stem += " (audio)"
+        def taken(st):
+            names = VIDEO_EXTS if ext in VIDEO_EXTS else (ext,)  # x.mov y x.mp4 son la misma pista
+            return any((app.folder / f"{st}{e}").exists() for e in names)
         target, n = app.folder / f"{stem}{ext}", 2
-        while target.exists():
+        while taken(target.stem):
             target = app.folder / f"{stem} ({n}){ext}"
             n += 1
         tmp = app.folder / f".{target.name}.part"
@@ -3218,7 +3230,7 @@ cat <<'HTMLEOF'
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="generator" content="mp3cover-viewer:34">
+<meta name="generator" content="mp3cover-viewer:35">
 <title>Visor de pistas</title>
 <style>
 :root { --bg:#f6f7f9; --panel:#fff; --text:#1d2330; --muted:#697386; --line:#dfe3ea; --accent:#2563eb; --accent-text:#fff; --now:#d3e2ff; --warn:#fff4d6; --warn-line:#e8c766; --code:#f1f3f7; --row-a:#ffffff; --row-b:#f1f2f5; --row-hover:#e7e9ee; --row-now:#fff1cc; --row-line:#d9dce3; }
@@ -3400,7 +3412,7 @@ a.btnlike { display:inline-block; font:inherit; color:var(--accent-text); backgr
         <button id="welcomeGo" class="primary" data-i18n="welcomeOpen">Abrir</button>
       </div>
       <div class="drop" id="welcomeDrop" tabindex="0" data-i18n="dropHint">Arrastra aquí archivos MP3 o MP4, o haz clic para seleccionarlos</div>
-      <input type="file" id="welcomeFiles" accept=".mp3,.mp4,audio/mpeg,video/mp4" multiple hidden>
+      <input type="file" id="welcomeFiles" accept=".mp3,.mp4,.mov,audio/mpeg,video/mp4,video/quicktime" multiple hidden>
       <p class="muted" id="welcomeMsg" style="margin-top:8px"></p>
       <div id="welcomeFolders" hidden>
         <h3 data-i18n="foldersTitle" style="margin:12px 0 6px">Carpetas con MP3/MP4</h3>
@@ -3425,12 +3437,20 @@ a.btnlike { display:inline-block; font:inherit; color:var(--accent-text); backgr
         <div id="ytWrap" hidden><div id="ytp"></div></div>
       </div>
       <div class="row transport">
+        <button id="prevTrack" class="icon" disabled></button>
         <button id="playPause" class="icon" disabled></button>
         <button id="stop" class="icon"></button>
+        <button id="nextTrack" class="icon" disabled></button>
         <span class="sep"></span>
         <button id="skipBack" class="icon"></button>
         <select id="skip" aria-label="Skip"><option value="3">3 s</option><option value="5">5 s</option><option value="10">10 s</option><option value="15">15 s</option></select>
         <button id="skipFwd" class="icon fwd"></button>
+        <span class="sep"></span>
+        <select id="speed" aria-label="Playback speed" data-i18n-title="speedTip" title="">
+          <option value="0.25">0.25×</option><option value="0.5">0.5×</option><option value="0.75">0.75×</option>
+          <option value="1" selected>1×</option><option value="1.25">1.25×</option><option value="1.5">1.5×</option>
+          <option value="1.75">1.75×</option><option value="2">2×</option>
+        </select>
         <span class="clock" id="clock">0:00 / 0:00</span>
       </div>
       <div class="row">
@@ -3591,7 +3611,7 @@ a.btnlike { display:inline-block; font:inherit; color:var(--accent-text); backgr
   <label class="field muted" for="npName" data-i18n="npName">Nombre del proyecto (opcional)</label>
   <input type="text" id="npName" maxlength="80">
   <div class="drop" id="npDrop" tabindex="0" data-i18n="dropHint">Arrastra aquí archivos MP3 o MP4, o haz clic para seleccionarlos</div>
-  <input type="file" id="npFiles" accept=".mp3,.mp4,audio/mpeg,video/mp4" multiple hidden>
+  <input type="file" id="npFiles" accept=".mp3,.mp4,.mov,audio/mpeg,video/mp4,video/quicktime" multiple hidden>
   <ul class="files" id="npList"></ul>
   <label class="field muted" for="npUrl" data-i18n="npOr">…o indica un vídeo de YouTube</label>
   <input type="url" id="npUrl" data-i18n-ph="ytPh" placeholder="">
@@ -3647,13 +3667,14 @@ const I18N = {
     jobRebuild: 'Reconstruyendo', jobFailed: 'Error: {e}', started: 'Iniciando…', jobStop: 'Detener', jobStopTip: 'Detiene la tarea en curso. Lo ya terminado se conserva; el archivo a medias se descarta.', jobStopping: 'Deteniendo…', jobCancelled: 'Tarea detenida.', subsDone: 'Subtítulos listos.',
     subCtx: 'Anterior/siguiente en cursiva', subCtxTip: 'Muestra el subtítulo anterior y el siguiente al activo, más pequeños y en cursiva',
     searchPh: 'Buscar en los subtítulos…', onlyMatches: 'Solo coincidencias', prevHit: 'Coincidencia anterior (Mayús+Intro)', nextHit: 'Siguiente coincidencia (Intro)', noHits: 'Sin resultados',
+    speedTip: 'Velocidad de reproducción', prevTrack: 'Pista anterior (si llevas más de 3 s, vuelve al inicio de la actual)', nextTrack: 'Pista siguiente',
     filterPh: 'Filtrar pistas por título o archivo…', typeAll: 'Todas', typeAudio: 'Audio (MP3)', typeVideo: 'Vídeo (MP4)', noMatches: 'Ninguna pista coincide con el filtro.', filterNoDrag: 'Con un filtro activo no se puede reordenar arrastrando.',
     npMp3: 'Descargar el audio como MP3 (para usar Whisper)', npMp4: 'Descargar también el vídeo como MP4', npFolder: 'Todo se guarda en una carpeta nueva de este proyecto, dentro de «{root}».', npFetching: 'Descargando el contenido…',
     project: 'Proyecto', newProject: '＋ Nuevo proyecto…', newTitle: 'Nuevo proyecto', npName: 'Nombre del proyecto (opcional)',
     dropHint: 'Arrastra aquí archivos MP3 o MP4, o haz clic para seleccionarlos', npOr: '…o indica un vídeo de YouTube',
     npAuto: 'Procesar al crear (títulos con Whisper, MP4 y vídeo final)', npCreate: 'Crear proyecto', npCancel: 'Cancelar',
     npNeed: 'Añade al menos un archivo MP3/MP4 o una URL de YouTube.', npUploading: 'Subiendo {i}/{n}: {file}', npCreating: 'Creando el proyecto…',
-    npWrongType: 'Solo se admiten archivos .mp3 y .mp4.',
+    npWrongType: 'Solo se admiten archivos .mp3, .mp4 y .mov.',
     splitMp3: 'Dividir en MP3 por capítulo', splitMp4: 'Dividir en MP4 por capítulo', splitTip: 'Crea un archivo por capítulo en esta carpeta, con el nombre del capítulo (descarga el vídeo si hace falta)',
     splitConfirm: 'Se crearán {n} archivos {kind} en esta carpeta, uno por capítulo, con el nombre «NN - capítulo». Si hace falta se descarga el vídeo, y el archivo completo se mueve a la carpeta _full para que no se duplique en el vídeo final.{reenc}\n\n¿Continuar?',
     splitReenc: ' Los MP4 se recodifican para que los cortes sean exactos, así que puede tardar.', splitDone: 'Listo: {n}. Pulsa «Reconstruir vídeo» para generar los MP4, los títulos y el índice.',
@@ -3725,13 +3746,14 @@ const I18N = {
     jobRebuild: 'Rebuilding', jobFailed: 'Error: {e}', started: 'Starting…', jobStop: 'Stop', jobStopTip: 'Stops the running task. Finished work is kept; the unfinished file is discarded.', jobStopping: 'Stopping…', jobCancelled: 'Task stopped.', subsDone: 'Subtitles ready.',
     subCtx: 'Previous/next in italics', subCtxTip: 'Shows the subtitle before and after the active one, smaller and in italics',
     searchPh: 'Search the subtitles…', onlyMatches: 'Matches only', prevHit: 'Previous match (Shift+Enter)', nextHit: 'Next match (Enter)', noHits: 'No results',
+    speedTip: 'Playback speed', prevTrack: 'Previous track (after 3 s, goes back to the start of the current one)', nextTrack: 'Next track',
     filterPh: 'Filter tracks by title or file…', typeAll: 'All', typeAudio: 'Audio (MP3)', typeVideo: 'Video (MP4)', noMatches: 'No track matches the filter.', filterNoDrag: 'Dragging to reorder is disabled while a filter is active.',
     npMp3: 'Download the audio as MP3 (to use Whisper)', npMp4: 'Also download the video as MP4', npFolder: 'Everything is saved in a new folder for this project, inside “{root}”.', npFetching: 'Downloading the content…',
     project: 'Project', newProject: '＋ New project…', newTitle: 'New project', npName: 'Project name (optional)',
     dropHint: 'Drag MP3 or MP4 files here, or click to select them', npOr: '…or enter a YouTube video',
     npAuto: 'Process on create (titles with Whisper, MP4s and final video)', npCreate: 'Create project', npCancel: 'Cancel',
     npNeed: 'Add at least one MP3/MP4 file or a YouTube URL.', npUploading: 'Uploading {i}/{n}: {file}', npCreating: 'Creating the project…',
-    npWrongType: 'Only .mp3 and .mp4 files are accepted.',
+    npWrongType: 'Only .mp3, .mp4 and .mov files are accepted.',
     splitMp3: 'Split into MP3 by chapter', splitMp4: 'Split into MP4 by chapter', splitTip: 'Creates one file per chapter in this folder, named after the chapter (downloads the video if needed)',
     splitConfirm: '{n} {kind} files will be created in this folder, one per chapter, named “NN - chapter”. If needed the video is downloaded, and the full file is moved to the _full folder so it is not duplicated in the final video.{reenc}\n\nContinue?',
     splitReenc: ' MP4 files are re-encoded so the cuts are exact, so it may take a while.', splitDone: 'Done: {n}. Press “Rebuild video” to generate the MP4s, the titles and the index.',
@@ -3769,6 +3791,8 @@ const I18N = {
   },
 };
 const ICONS = {
+  prev: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6h2v12H6zm3.5 6 8.5 6V6z"/></svg>',
+  next: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 18l8.5-6L6 6v12zM16 6v12h2V6h-2z"/></svg>',
   up: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7.41 15.41 12 10.83l4.59 4.58L18 14l-6-6-6 6z"/></svg>',
   down: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7.41 8.59 12 13.17l4.59-4.58L18 10l-6 6-6-6z"/></svg>',
   play: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5v14l11-7z"/></svg>',
@@ -3797,6 +3821,7 @@ let ytCues = [], subOnline = false, whisperSubs = {}, ytTitleText = '';
 let ytChapters = [], ytChaptersSource = '', pendingSeek = null, lastChapter = -1;
 let curCues = [], cueEls = [], lastKey = '', marked = [], cuesKey = '', whisperTrs = {};
 let jobWasRunning = false, pollTimer = null, lastPlaying = null, lastNow = null;
+let sessionReady = false, lastSave = 0, pendingCue = null;
 const ytKey = () => 'mp3cover:youtube:' + (S ? S.folder : '');
 
 async function call(path, body) {
@@ -3817,6 +3842,7 @@ function applyI18n() {
   $('#uiLang').value = uiLang;
   $('#skipBack').title = t('skipBack'); $('#skipFwd').title = t('skipFwd'); $('#stop').title = t('stop');
   setIcon('#skipBack', 'back'); setIcon('#skipFwd', 'fwd'); setIcon('#stop', 'stop');
+  setIcon('#prevTrack', 'prev'); setIcon('#nextTrack', 'next'); $('#prevTrack').title = t('prevTrack'); $('#nextTrack').title = t('nextTrack');
   setIcon('#subPrev', 'up'); setIcon('#subNext', 'down'); $('#subPrev').title = t('prevHit'); $('#subNext').title = t('nextHit');
   lastPlaying = null;
 }
@@ -3981,6 +4007,7 @@ async function load() {
   if (!S) { $('#list').textContent = ''; $('#apiHint').textContent = t('noFinal'); return; }
   if (api) await loadWhisperSubs();
   render();
+  restoreSession();
   if (api) pollStatus(); else updateDot(null);
 }
 
@@ -4021,19 +4048,19 @@ const label = tr => (tr.video ? 'Video ' : '') + (tr.title || tr.name);
 // ------------------------------------------------------------------ player: tabs, views, seeking
 function finalSrc() { return S && S.final ? encodeURI(S.final) + '?v=' + (S.built_at || 0) : null; }
 
-function loadFinal(startAt, autoplay) {
+function loadFinal(startAt, autoplay, done) {
   const src = finalSrc();
-  if (!src) return;
-  const go = () => { if (startAt != null) v.currentTime = startAt; if (autoplay) v.play().catch(() => {}); };
+  if (!src) { if (done) done(); return; }
+  const go = () => { if (startAt != null) v.currentTime = startAt; if (autoplay) v.play().catch(() => {}); if (done) done(); };
   if (v.getAttribute('src') === src && v.readyState >= 1) go();
   else { v.src = src; v.addEventListener('loadedmetadata', go, { once: true }); }
 }
 
-function loadTrack(name, startAt, autoplay) {
+function loadTrack(name, startAt, autoplay, done) {
   const tr = trackBy(name);
-  if (!tr || !tr.mp4) return;
+  if (!tr || !tr.mp4) { if (done) done(); return; }
   view = 'tracks'; cur = name;
-  const go = () => { v.currentTime = startAt || 0; if (autoplay) v.play().catch(() => {}); };
+  const go = () => { v.currentTime = startAt || 0; if (autoplay) v.play().catch(() => {}); if (done) done(); };
   v.src = encodeURI(tr.mp4) + '?v=' + (S.built_at || 0);
   v.addEventListener('loadedmetadata', go, { once: true });
   updateModeUI(); rebuildCues();
@@ -4115,6 +4142,83 @@ function stopPlayback() {
   v.pause(); v.currentTime = 0;
 }
 
+// ---- previous / next track (full video: built order; "by tracks": list order; YouTube without tracks: chapters)
+function segList() {
+  if (!S) return [];
+  if (view === 'tracks' && tab === 'local') return S.tracks.filter(x => x.mp4).map(x => ({ name: x.name }));
+  const built = S.tracks.filter(x => x.start != null).sort((a, b) => a.start - b.start);
+  if (built.length) return built.map(x => ({ name: x.name, start: x.start }));
+  if (tab === 'yt' && ytChapters.length) return ytChapters.map((c, i) => ({ name: 'ch' + i, start: c.start }));
+  return [];
+}
+
+function segIndex(list, time) {
+  if (view === 'tracks' && tab === 'local') return list.findIndex(s => s.name === cur);
+  let idx = -1;
+  list.forEach((s, i) => { if (time >= s.start - 0.05) idx = i; });
+  return idx;
+}
+
+function gotoSeg(delta) {
+  const list = segList();
+  if (!list.length) return;
+  const playing = isPlaying(), time = currentTime() || 0, i = segIndex(list, time);
+  if (view === 'tracks' && tab === 'local') {
+    if (delta < 0 && (v.currentTime > 3 || i <= 0)) { v.currentTime = 0; return; }
+    const target = list[i + delta];
+    if (target) loadTrack(target.name, 0, playing);
+    return;
+  }
+  const from = list[Math.max(i, 0)];
+  const target = delta < 0 ? ((time - from.start > 3 || i <= 0) ? from : list[i - 1]) : list[i + 1];
+  if (!target) return;
+  if (tab === 'yt') { if (yt && ytReady) { yt.seekTo(target.start, true); if (playing) yt.playVideo(); } }
+  else loadFinal(target.start, playing);
+}
+
+function updateSegButtons(time) {
+  const list = segList(), i = list.length ? segIndex(list, time || 0) : -1;
+  $('#prevTrack').disabled = !list.length;
+  $('#nextTrack').disabled = !list.length || i >= list.length - 1;
+}
+
+// ---- remember where you left off (per project): surface, mode, track and position
+const sessionKey = () => 'mp3cover:session:' + (S ? S.folder : '');
+
+function saveSession(force) {
+  if (!S || !sessionReady) return;
+  const now = Date.now();
+  if (!force && now - lastSave < 2000) return;
+  lastSave = now;
+  const time = currentTime();
+  if (time == null || Number.isNaN(time)) return;
+  const rec = { tab, view, cur, time: Math.round(time * 10) / 10 };
+  if (view === 'full' || tab === 'yt') {   // posición relativa a la pista: sobrevive a reordenar o reconstruir
+    const at = trackAt(time);
+    if (at) { rec.track = at.name; rec.offset = Math.round((time - at.start) * 10) / 10; }
+  }
+  store.set(sessionKey(), JSON.stringify(rec));
+}
+
+function restoreSession() {
+  let rec = null;
+  try { rec = JSON.parse(store.get(sessionKey()) || 'null'); } catch (e) { rec = null; }
+  if (!rec) { sessionReady = true; return; }
+  const tr = rec.track && trackBy(rec.track);
+  const fullPos = tr && tr.start != null ? tr.start + (rec.offset || 0) : rec.time;
+  if (rec.tab === 'yt' && ytId) {
+    if (tab !== 'yt') setTab('yt');
+    if (yt && ytReady) { yt.cueVideoById({ videoId: ytId, startSeconds: fullPos }); sessionReady = true; }
+    else pendingCue = fullPos;
+    return;
+  }
+  if (tab === 'yt') setTab('local');
+  const track = rec.view === 'tracks' && rec.cur && trackBy(rec.cur);
+  if (track && track.mp4) loadTrack(rec.cur, rec.time || 0, false, () => { sessionReady = true; });
+  else if (S.final) loadFinal(fullPos, false, () => { sessionReady = true; });
+  else sessionReady = true;
+}
+
 function updateTransport(time) {
   const playing = isPlaying();
   if (playing !== lastPlaying) { lastPlaying = playing; setIcon('#playPause', playing ? 'pause' : 'play'); $('#playPause').title = t(playing ? 'pause' : 'play'); }
@@ -4159,7 +4263,7 @@ function ensureYt() {
   if (!ytId) return;
   if (yt && ytReady) { if (yt.getVideoData().video_id !== ytId) yt.loadVideoById(ytId); return; }
   if (yt) return;
-  const make = () => { yt = new YT.Player('ytp', { videoId: ytId, playerVars: { rel: 0, cc_load_policy: 0 }, events: { onReady: () => { ytReady = true; if (pendingSeek != null) { yt.seekTo(pendingSeek, true); yt.playVideo(); pendingSeek = null; } } } }); };
+  const make = () => { yt = new YT.Player('ytp', { videoId: ytId, playerVars: { rel: 0, cc_load_policy: 0 }, events: { onReady: () => { ytReady = true; applySpeed(); if (pendingCue != null) { yt.cueVideoById({ videoId: ytId, startSeconds: pendingCue }); pendingCue = null; sessionReady = true; } if (pendingSeek != null) { yt.seekTo(pendingSeek, true); yt.playVideo(); pendingSeek = null; } }, onStateChange: () => applySpeed() } }); };
   if (window.YT && YT.Player) make();
   else { window.onYouTubeIframeAPIReady = make; const s = document.createElement('script'); s.src = 'https://www.youtube.com/iframe_api'; document.head.appendChild(s); }
 }
@@ -5046,6 +5150,8 @@ setInterval(() => {
     }
   }
   updateTransport(time);
+  updateSegButtons(time);
+  saveSession(false);
   tickCues(time);
 }, 250);
 
@@ -5130,6 +5236,22 @@ $('#tabLocal').onclick = () => setTab('local');
 $('#tabYt').onclick = () => setTab('yt');
 $('#skipBack').onclick = () => skip(-1);
 $('#skipFwd').onclick = () => skip(1);
+// Playback speed: local video and YouTube player. A new <video> source resets playbackRate, so it is re-applied.
+let speed = Number(store.get('mp3cover:speed')) || 1;
+function applySpeed() {
+  v.defaultPlaybackRate = speed; v.playbackRate = speed; v.preservesPitch = true;
+  if (yt && ytReady && yt.setPlaybackRate) {
+    try {
+      const rates = yt.getAvailablePlaybackRates ? yt.getAvailablePlaybackRates() : [];
+      const best = rates.length ? rates.reduce((a, b) => Math.abs(b - speed) < Math.abs(a - speed) ? b : a) : speed;
+      if (yt.getPlaybackRate() !== best) yt.setPlaybackRate(best);
+    } catch (e) { /* player not ready yet */ }
+  }
+}
+$('#speed').value = String(speed);
+$('#speed').onchange = e => { speed = Number(e.target.value) || 1; store.set('mp3cover:speed', String(speed)); applySpeed(); };
+['loadstart', 'loadedmetadata'].forEach(ev => v.addEventListener(ev, applySpeed));
+applySpeed();
 $('#skip').value = store.get('mp3cover:skip') || '5';
 $('#skip').onchange = e => store.set('mp3cover:skip', e.target.value);
 $('#sortTitle').onclick = () => sortBy('title');
@@ -5247,6 +5369,11 @@ $('#retitleAll').onclick = async () => {
 $('#uiLang').onchange = e => { uiLang = e.target.value; store.set('mp3cover:ui', uiLang); applyI18n(); if (S) { render(); rebuildCues(); setChapters(ytChapters, ytChaptersSource); loadProjects(); } };
 $('#theme').onclick = () => { const order = ['auto', 'light', 'dark']; const cur2 = store.get('mp3cover:theme') || 'auto'; store.set('mp3cover:theme', order[(order.indexOf(cur2) + 1) % 3]); applyTheme(); };
 
+$('#prevTrack').onclick = () => gotoSeg(-1);
+$('#nextTrack').onclick = () => gotoSeg(1);
+v.addEventListener('pause', () => saveSession(true));
+document.addEventListener('visibilitychange', () => { if (document.hidden) saveSession(true); });
+window.addEventListener('pagehide', () => saveSession(true));
 $('#playPause').onclick = playPause;
 $('#stop').onclick = stopPlayback;
 $('#clean').onclick = async () => {
@@ -5322,7 +5449,7 @@ function uploadFile(file, onProgress) {
   });
 }
 
-const isMedia = f => /\.(mp3|mp4)$/i.test(f.name);
+const isMedia = f => /\.(mp3|mp4|mov)$/i.test(f.name);
 function bindDrop(zone, input, onFiles) {
   zone.onclick = () => input.click();
   zone.onkeydown = e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); input.click(); } };
@@ -6374,7 +6501,7 @@ track_stamp() {
     # portada, fps y modo de compatibilidad). Uso: track_stamp STEM mp3|video
     local stem="$1" cover
     if [ "$2" = "video" ]; then
-        "$PY" "$APP_PY" stamp --extra "video-v2" --extra "$VIDEO_FPS" "$stem.mp4"
+        "$PY" "$APP_PY" stamp --extra "video-v3" --extra "$VIDEO_FPS" "$(video_source "$stem")"
     else
         cover=$(find_cover "$stem.mp3")
         "$PY" "$APP_PY" stamp --extra "render-v4" --extra "$TRACK_FPS" ${COMPAT_ARGS:+--extra compat} \
@@ -6425,34 +6552,77 @@ convert_file() {
     trap - RETURN; rm -rf "$tmpdir"
 }
 
+video_source() {
+    # Archivo de vídeo original de una pista: .mp4 si existe; si no, .mov.
+    local stem="$1" ext
+    for ext in mp4 MP4 mov MOV Mov; do
+        if [ -f "$stem.$ext" ]; then printf '%s\n' "$stem.$ext"; return 0; fi
+    done
+    return 1
+}
+
+probe_video() {
+    # Imprime "ancho alto giro fps codec pix_fmt transferencia" del primer vídeo.
+    local input="$1" w h codec pix trc fps rot
+    IFS=',' read -r codec w h pix trc fps < <(ffprobe -v error -select_streams v:0 \
+        -show_entries stream=codec_name,width,height,pix_fmt,avg_frame_rate,color_transfer -of csv=p=0 "$input" | head -n 1) || true
+    rot=$(ffprobe -v error -select_streams v:0 -show_entries stream_side_data=rotation -of csv=p=0 "$input" 2>/dev/null | head -n 1)
+    rot=$(printf '%s' "$rot" | tr -dc '0-9.-')
+    [ -n "$rot" ] || rot=$(ffprobe -v error -select_streams v:0 -show_entries stream_tags=rotate -of csv=p=0 "$input" 2>/dev/null | head -n 1 | tr -dc '0-9.-')
+    printf '%s %s %s %s %s %s %s\n' "${w:-0}" "${h:-0}" "${rot:-0}" "${fps:-0}" "${codec:-?}" "${pix:-?}" "${trc:-unknown}"
+}
+
 convert_video() {
-    # MP4 externo (sin MP3 equivalente): se recodifica a los mismos parámetros que
-    # los MP4 generados (H.264 yuv420p 1280x720, AAC 44,1 kHz estéreo) en
-    # .mp3cover/video/ para unirlo al vídeo final sin recodificar el conjunto.
-    local stem="$1" input="$1.mp4" output="$STATE_DIR/video/$1.mp4" stamp stamp_file="$STATE_DIR/stamps/video-$1"
-    local duration tmp_out has_audio vf
+    # Vídeo externo (.mp4 o .mov, sin MP3 equivalente): se recodifica a los mismos
+    # parámetros que los MP4 generados (H.264 yuv420p 1280x720 a VIDEO_FPS, AAC
+    # 44,1 kHz estéreo, sin B-frames, misma escala de tiempo) en .mp3cover/video/
+    # para unirlo al vídeo final sin recodificar el conjunto. Un .mov (p. ej. de un
+    # iPhone) suele traer giro por metadato, fps variable, HEVC/10 bits o HDR: todo
+    # eso se normaliza aquí para que el concat con -c copy no falle.
+    local stem="$1" input output="$STATE_DIR/video/$1.mp4" stamp stamp_file="$STATE_DIR/stamps/video-$1"
+    local duration tmp_out has_audio vf info w h rot src_fps codec pix trc hdr=0 vcodec_args afilter
+    input=$(video_source "$stem") || die "No se encontró el vídeo de la pista $stem"
     stamp=$(track_stamp "$stem" video)
     if [ "$FORCE" != "1" ] && [ -f "$output" ] && [ -f "$stamp_file" ] && [ "$(cat "$stamp_file")" = "$stamp" ]; then
         echo "Al día (vídeo): $input"
         return 0
     fi
-    progress_log "Re-encoding external video: $stem"
+    progress_log "Re-encoding external video: $input"
     mkdir -p "$STATE_DIR/video" "$STATE_DIR/stamps"
     duration=$(ffprobe -v error -show_entries format=duration -of default=noprint_wrappers=1:nokey=1 "$input")
-    [ -n "$duration" ] || die "No se pudo determinar la duración de $input"
+    [ -n "$duration" ] && [ "$duration" != "N/A" ] || die "No se pudo determinar la duración de $input"
     has_audio=$(ffprobe -v error -select_streams a:0 -show_entries stream=codec_type -of csv=p=0 "$input" | head -n 1)
-    vf="scale=${REF_WIDTH}:${REF_HEIGHT}:force_original_aspect_ratio=decrease,pad=${REF_WIDTH}:${REF_HEIGHT}:(ow-iw)/2:(oh-ih)/2:color=black,setsar=1,fps=${VIDEO_FPS}"
+    info=$(probe_video "$input")
+    read -r w h rot src_fps codec pix trc <<< "$info"
+    echo "  Origen: ${w}x${h} giro ${rot}° ${src_fps} fps ${codec} ${pix} (${trc}) -> ${REF_WIDTH}x${REF_HEIGHT} ${VIDEO_FPS} fps h264 yuv420p"
+    progress_log "Source $input: ${w}x${h} rotation ${rot} ${src_fps}fps ${codec} ${pix} ${trc}"
+    case "$trc" in arib-std-b67|smpte2084) hdr=1 ;; esac
+    # 1) píxeles cuadrados (SAR), 2) caber en 1280x720 con barras, 3) fps constante,
+    # 4) marcas de tiempo desde 0 (los .mov a veces empiezan con offset).
+    vf="setpts=PTS-STARTPTS,scale='trunc(iw*sar/2)*2':ih,setsar=1"
+    if [ "$hdr" = "1" ]; then
+        if ffmpeg -hide_banner -filters 2>/dev/null | grep -q ' zscale '; then
+            vf="$vf,zscale=t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,tonemap=hable:desat=0,zscale=t=bt709:m=bt709:r=tv"
+        else
+            echo "  Aviso: vídeo HDR y este ffmpeg no tiene zscale; los colores pueden verse apagados."
+            progress_log "HDR source but ffmpeg has no zscale: colors may look washed out"
+        fi
+    fi
+    vf="$vf,scale=${REF_WIDTH}:${REF_HEIGHT}:force_original_aspect_ratio=decrease,pad=${REF_WIDTH}:${REF_HEIGHT}:(ow-iw)/2:(oh-ih)/2:color=black,setsar=1,fps=${VIDEO_FPS},format=yuv420p"
+    vcodec_args="-c:v libx264 -preset veryfast -crf 18 -bf 0 -video_track_timescale 90000 -colorspace bt709 -color_primaries bt709 -color_trc bt709 -color_range tv"
+    afilter="aresample=async=1:first_pts=0"
     tmp_out="$STATE_DIR/video/$stem.tmp.mp4"
     echo "Recodificando vídeo externo: $input"
+    # shellcheck disable=SC2086
     if [ -n "$has_audio" ]; then
         run_ffmpeg_with_progress "$duration" "Recodificando $stem" ffmpeg -hide_banner -loglevel error -y -i "$input" \
-            -map 0:v:0 -map 0:a:0 -vf "$vf" -c:v libx264 -preset veryfast -crf 18 -bf 0 -video_track_timescale 90000 -pix_fmt yuv420p \
+            -map 0:v:0 -map 0:a:0 -vf "$vf" -af "$afilter" $vcodec_args -pix_fmt yuv420p \
             -c:a aac -b:a "${REF_AUDIO_BITRATE_KBPS}k" -ar "$REF_AUDIO_SR" -ac 2 -t "$duration" -movflags +faststart "$tmp_out"
     else
         run_ffmpeg_with_progress "$duration" "Recodificando $stem" ffmpeg -hide_banner -loglevel error -y -i "$input" \
             -f lavfi -i "anullsrc=r=${REF_AUDIO_SR}:cl=stereo" \
-            -map 0:v:0 -map 1:a:0 -vf "$vf" -c:v libx264 -preset veryfast -crf 18 -bf 0 -video_track_timescale 90000 -pix_fmt yuv420p \
-            -c:a aac -b:a "${REF_AUDIO_BITRATE_KBPS}k" -t "$duration" -movflags +faststart "$tmp_out"
+            -map 0:v:0 -map 1:a:0 -vf "$vf" $vcodec_args -pix_fmt yuv420p \
+            -c:a aac -b:a "${REF_AUDIO_BITRATE_KBPS}k" -ar "$REF_AUDIO_SR" -ac 2 -t "$duration" -movflags +faststart "$tmp_out"
     fi
     mv -f "$tmp_out" "$output"
     printf '%s\n' "$stamp" > "$stamp_file"
@@ -6555,7 +6725,7 @@ run_pipeline() {
         "$PY" "$APP_PY" links --dir . || echo "Aviso: no se pudieron procesar los enlaces."
         while IFS=$'\t' read -r stem kind; do stems+=("$stem"); kinds+=("$kind"); done < <("$PY" "$APP_PY" order .)
         if [ "${#stems[@]}" -eq 0 ]; then
-            echo "No hay archivos .mp3 ni .mp4: se abre el visor para trabajar con una URL de YouTube."
+            echo "No hay archivos .mp3, .mp4 ni .mov: se abre el visor para trabajar con una URL de YouTube."
             progress_log "No MP3 or MP4 files found: opening the editor to work with a YouTube URL"
             return 0
         fi
@@ -6585,7 +6755,7 @@ run_pipeline() {
             if [ "$k" = "video" ]; then COMPAT_ARGS="-bf 0 -video_track_timescale 90000"; fi
         done
         if [ -n "$COMPAT_ARGS" ]; then
-            echo "Hay MP4 externos: se usa codificación compatible para poder unirlos."
+            echo "Hay vídeos externos (.mp4/.mov): se usa codificación compatible para poder unirlos."
             progress_log "External MP4 files found: using compatible encoding"
         fi
         if [ "$FORCE" != "1" ] && cleaned_is_valid; then
