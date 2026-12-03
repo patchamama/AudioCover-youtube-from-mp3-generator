@@ -40,6 +40,7 @@ Drop MP3s (and optional MP4s) in a folder, run one script, and get a local web a
 | **Chapter detection** | Finds *Capítulo / Chapter / Kapitel* headings in the transcript and aligns the chapter file, ignoring case, accents and double spaces. |
 | **Translated subtitles** | Same timings as the original. Choose **Argos Translate** (fast, small) or a **local LLM** (Qwen2.5 3B/7B via `mlx-lm`, better quality, Apple Silicon only). |
 | **Karaoke highlighting** | Centered subtitles on a dark box with the spoken word highlighted — live in the viewer, as a `.ass` file for VLC/mpv, or burned into a new MP4. |
+| **PDF pages in sync** | If the media folder has PDFs, pick one from a list and show its pages while each track plays. Names that start with digits (`010_Audio_…`) are read as book page numbers; an adjustable offset maps them to the real PDF page. |
 | **Readable transcripts** | Export plain text or Markdown without timestamps; chapter lines become headings. |
 | **Built-in editors** | Edit subtitles, chapter files and the YouTube index in a modal, with backups. |
 | **Cancelable tasks** | Every background task reports in a progress bar and can be stopped. |

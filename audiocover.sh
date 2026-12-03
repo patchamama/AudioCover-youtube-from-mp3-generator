@@ -78,7 +78,7 @@ NO_WHISPER="${NO_WHISPER:-0}"
 # Si es 1 se conservan los nombres de archivo y no se generan títulos con Whisper
 # (vacío/0 = generarlos).
 KEEP_NAMES="${KEEP_NAMES:-}"
-VIEWER_MARK="mp3cover-viewer:33"  # debe coincidir con <meta name="generator"> del HTML
+VIEWER_MARK="mp3cover-viewer:34"  # debe coincidir con <meta name="generator"> del HTML
 
 PORT=8765
 SERVE=1
@@ -627,6 +627,51 @@ def load_index_opts(folder):
     """Opciones del índice de YouTube: incluir [nombre de archivo] y/o la duración de cada pista."""
     saved = load_json(folder / STATE / "index-options.json") or {}
     return {"title": bool(saved.get("title", True)), "filename": bool(saved.get("filename", True)), "duration": bool(saved.get("duration", True))}
+
+
+PAGE_RE = re.compile(r"^(\d+)")
+
+
+def media_page(stem):
+    """Número de página del libro: los dígitos con los que empieza el nombre («010_Audio…» -> 10)."""
+    match = PAGE_RE.match(stem)
+    return int(match[1]) if match else None
+
+
+def pdf_files(folder):
+    return sorted(p.name for p in folder.iterdir()
+                  if p.is_file() and p.suffix.lower() == ".pdf" and not p.name.startswith("."))
+
+
+def load_pdf_opts(folder):
+    """PDF elegido, si se muestran sus páginas y el desfase: página PDF = número del medio + desfase."""
+    saved = load_json(folder / STATE / "pdf-options.json") or {}
+    name = saved.get("file") if saved.get("file") in pdf_files(folder) else ""
+    try:
+        offset = max(-9999, min(9999, int(saved.get("offset", 0))))
+    except (TypeError, ValueError):
+        offset = 0
+    return {"file": name, "show": bool(saved.get("show")) and bool(name), "offset": offset}
+
+
+def update_pdf_opts(folder, data):
+    """Aplica pdf_file / pdf_show / pdf_offset. Devuelve (opciones, error o None)."""
+    opts = load_pdf_opts(folder)
+    if "pdf_file" in data:
+        name = str(data["pdf_file"] or "")
+        if name and name not in pdf_files(folder):
+            return opts, "unknown PDF"
+        opts["file"] = name
+    if "pdf_offset" in data:
+        try:
+            opts["offset"] = max(-9999, min(9999, int(data["pdf_offset"])))
+        except (TypeError, ValueError):
+            return opts, "invalid page offset"
+    if "pdf_show" in data:
+        opts["show"] = bool(data["pdf_show"])
+    opts["show"] = opts["show"] and bool(opts["file"])
+    write_atomic(folder / STATE / "pdf-options.json", json.dumps(opts))
+    return opts, None
 
 
 def load_cover_opts(folder):
@@ -1371,6 +1416,7 @@ def build_state(folder, final_name):
             "mp4": rel if mp4.exists() else None,
             "start": bt["start"] if bt else None,
             "subs": track_subs_path(folder, stem).exists(),
+            "page": media_page(stem),
         })
         chapter_file = folder / f"{stem}.txt"
         try:
@@ -1405,6 +1451,7 @@ def build_state(folder, final_name):
         "index_text": index_text, "index_manual": manual_index,
         "index_opts": opts,
         "cover_opts": load_cover_opts(folder),
+        "pdf": dict(load_pdf_opts(folder), files=pdf_files(folder)),
         "karaoke": karaoke_files(folder, final_name),
         "translations": translation_langs(folder),
         "total": (built or {}).get("total", 0),
@@ -2783,6 +2830,10 @@ class Handler(BaseHTTPRequestHandler):
                     opts["duration"] = bool(data["index_duration"])
                 write_atomic(folder / STATE / "index-options.json", json.dumps(opts))
                 write_index_file(folder, app.final)
+            if any(k in data for k in ("pdf_file", "pdf_show", "pdf_offset")):
+                _, error = update_pdf_opts(folder, data)
+                if error:
+                    return self._error(400, "opciones de PDF no válidas", error)
             if "cover_titles" in data:
                 wanted = bool(data["cover_titles"])
                 if load_cover_opts(folder)["titles"] != wanted:
@@ -3157,7 +3208,7 @@ cat <<'HTMLEOF'
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="generator" content="mp3cover-viewer:33">
+<meta name="generator" content="mp3cover-viewer:34">
 <title>Visor de pistas</title>
 <style>
 :root { --bg:#f6f7f9; --panel:#fff; --text:#1d2330; --muted:#697386; --line:#dfe3ea; --accent:#2563eb; --accent-text:#fff; --now:#d3e2ff; --warn:#fff4d6; --warn-line:#e8c766; --code:#f1f3f7; --row-a:#ffffff; --row-b:#f1f2f5; --row-hover:#e7e9ee; --row-now:#fff1cc; --row-line:#d9dce3; }
@@ -3252,6 +3303,12 @@ h2 { font-size:14px; margin:0 0 8px; text-transform:uppercase; letter-spacing:.0
 .cue.now .ts { color:inherit; font-weight:700; }
 .nowcue { min-height:3.2em; margin-top:10px; padding:8px 12px; border-radius:8px; border-left:5px solid var(--accent); background:var(--now); color:var(--text); font-size:18px; line-height:1.4; user-select:text; -webkit-user-select:text; overflow-wrap:anywhere; }
 .nowcue[hidden] { display:none; }
+#pdfFile { min-width:260px; max-width:100%; }
+.stepper { display:inline-flex; gap:4px; align-items:center; }
+.stepper input { width:5.5em; text-align:center; }
+.pdf-bar { display:flex; gap:10px; align-items:center; justify-content:center; margin:10px 0 6px; }
+.pdf-wrap { max-height:78vh; overflow:auto; border:1px solid var(--line); border-radius:8px; background:#fff; }
+#pdfCanvas { display:block; width:100%; height:auto; }
 .karaoke { position:absolute; left:50%; top:50%; transform:translate(-50%,-50%); width:max-content; max-width:88%; z-index:2; pointer-events:none; text-align:center; font-size:clamp(16px,3.2vw,34px); font-weight:700; line-height:1.35; color:#fff; background:rgba(0,0,0,.78); padding:.45em .9em; border-radius:.5em; text-shadow:0 1px 3px #000; }
 .karaoke[hidden] { display:none; }
 .karaoke span { opacity:.65; transition:opacity .12s, color .12s; }
@@ -3381,6 +3438,23 @@ a.btnlike { display:inline-block; font:inherit; color:var(--accent-text); backgr
         <span class="muted" id="subStatus"></span>
       </div>
       <p class="muted" id="ytHint" style="margin:6px 0 0" data-i18n="ytHint"></p>
+    </div>
+    <div class="card" id="pdfCard" hidden>
+      <h2 data-i18n="pdfTitle">PDF</h2>
+      <div class="row" style="margin-top:0">
+        <label class="inline"><span data-i18n="pdfFile">PDF files in this folder</span>
+          <select id="pdfFile" size="3" aria-label="PDF file"></select></label>
+        <label><input type="checkbox" id="pdfShow"> <span data-i18n="pdfShow">Show PDF pages while playing</span></label>
+      </div>
+      <div class="row" id="pdfControls" hidden>
+        <label class="inline" data-i18n-title="pdfOffsetTip" title=""><span data-i18n="pdfOffset">Page offset (PDF page = media number + offset)</span>
+          <span class="stepper"><button id="pdfOffsetMinus" aria-label="-1">-</button><input type="number" id="pdfOffset" value="0" step="1" min="-9999" max="9999" aria-label="Page offset"><button id="pdfOffsetPlus" aria-label="+1">+</button></span></label>
+        <button id="pdfSyncHere" data-i18n="pdfSyncHere" data-i18n-title="pdfSyncTip" title="">Use viewed page for this track</button>
+      </div>
+      <div id="pdfStage" hidden>
+        <div class="pdf-bar"><button id="pdfPrev" class="icon" aria-label="Previous page">&#8249;</button><span id="pdfInfo" class="muted"></span><button id="pdfNext" class="icon" aria-label="Next page">&#8250;</button></div>
+        <div class="pdf-wrap"><canvas id="pdfCanvas"></canvas></div>
+      </div>
     </div>
     <div class="card">
       <h2 data-i18n="subsTitle">Subtítulos</h2>
@@ -3578,6 +3652,11 @@ const I18N = {
     ytMp3: 'Descargar como MP3', ytMp3Tip: 'Descarga el audio del vídeo a esta carpeta como MP3 para poder usar Whisper (títulos, subtítulos e índice)', mp3Done: 'MP3 guardado: {file}. Pulsa «Reconstruir vídeo» para generar el MP4, los títulos y el índice.',
     welcomeTitle: 'No hay MP3 ni MP4 en esta carpeta', welcomeText: 'Pega la URL de un vídeo de YouTube para trabajar con él: reproductor, subtítulos y transcripción.', welcomeOpen: 'Abrir', foldersTitle: 'Carpetas con MP3/MP4', folderOpen: 'Procesar', folderReopen: 'Reabrir', folderTracks: '{n} pistas', folderDone: 'procesada', welcomeNoApi: 'Hace falta el servidor para trabajar con una URL: ejecuta el script.',
     idxCount: '{n} / {max} caracteres', idxOver: 'Supera el máximo de YouTube en {n} caracteres: desactiva el nombre de archivo o la duración.', idxNear: 'Cerca del máximo de YouTube ({max}).',
+    pdfTitle: 'PDF', pdfFile: 'PDFs de esta carpeta', pdfShow: 'Mostrar las páginas del PDF mientras suena', pdfNone: '(ninguno)',
+    pdfOffset: 'Desfase de página (página del PDF = número del medio + desfase)', pdfOffsetTip: 'Si el audio 010 corresponde a la página 12 del PDF, el desfase es 2.',
+    pdfSyncHere: 'Usar la página mostrada para esta pista', pdfSyncTip: 'Navega con ‹ › hasta la página correcta y pulsa aquí: se calcula el desfase.',
+    pdfInfo: 'Medio p. {media} → PDF p. {real} de {pages}', pdfNoPage: 'Esta pista no empieza por dígitos: sin página asignada.', pdfOut: 'La página {real} no existe en este PDF ({pages} páginas).',
+    pdfLoading: 'Cargando PDF…', pdfFailed: 'No se pudo abrir el PDF: {e}', pdfPickTrack: 'Reproduce una pista para ver su página.',
     coverTitles: 'Escribir títulos sobre la portada', coverTitlesTip: 'Desmárcalo para dejar la portada limpia, sin cabecera ni títulos de capítulo. Hay que reconstruir el vídeo.',
     subOverlay: 'Subtítulo sobre el vídeo (palabra resaltada)', subOverlayTip: 'Muestra el subtítulo en el centro del vídeo resaltando lo que se va diciendo. Con tiempos reales por palabra en los subtítulos generados ahora; en los antiguos se estiman (regenera CC para mejorarlos).',
     trGen: 'Traducir subtítulos', trGenTip: 'Traduce los subtítulos Whisper al idioma elegido manteniendo los mismos tiempos. La primera vez instala Argos Translate y descarga el idioma (necesita internet).',
@@ -3651,6 +3730,11 @@ const I18N = {
     ytMp3: 'Download as MP3', ytMp3Tip: 'Downloads the video’s audio to this folder as an MP3 so you can use Whisper (titles, subtitles and index)', mp3Done: 'MP3 saved: {file}. Press “Rebuild video” to generate the MP4, the titles and the index.',
     welcomeTitle: 'There are no MP3 or MP4 files in this folder', welcomeText: 'Paste a YouTube video URL to work with it: player, subtitles and transcript.', welcomeOpen: 'Open', foldersTitle: 'Folders with MP3/MP4', folderOpen: 'Process', folderReopen: 'Reopen', folderTracks: '{n} tracks', folderDone: 'processed', welcomeNoApi: 'The server is needed to work with a URL: run the script.',
     idxCount: '{n} / {max} characters', idxOver: 'Over the YouTube limit by {n} characters: turn off the file name or the duration.', idxNear: 'Close to the YouTube limit ({max}).',
+    pdfTitle: 'PDF', pdfFile: 'PDFs in this folder', pdfShow: 'Show PDF pages while playing', pdfNone: '(none)',
+    pdfOffset: 'Page offset (PDF page = media number + offset)', pdfOffsetTip: 'If audio 010 belongs on PDF page 12, the offset is 2.',
+    pdfSyncHere: 'Use viewed page for this track', pdfSyncTip: 'Browse with ‹ › to the right page and press here: the offset is calculated.',
+    pdfInfo: 'Media p. {media} → PDF p. {real} of {pages}', pdfNoPage: 'This track name does not start with digits: no page assigned.', pdfOut: 'Page {real} does not exist in this PDF ({pages} pages).',
+    pdfLoading: 'Loading PDF…', pdfFailed: 'Could not open the PDF: {e}', pdfPickTrack: 'Play a track to see its page.',
     coverTitles: 'Write titles on the cover', coverTitlesTip: 'Uncheck to keep the cover clean, with no header or chapter titles. The video must be rebuilt.',
     subOverlay: 'Subtitle over the video (highlighted word)', subOverlayTip: 'Shows the subtitle in the centre of the video, highlighting what is being said. Real per-word times for newly generated subtitles; older ones are estimated (regenerate CC to improve them).',
     trGen: 'Translate subtitles', trGenTip: 'Translates the Whisper subtitles into the chosen language keeping the same timings. The first time it installs Argos Translate and downloads the language (needs internet).',
@@ -4651,6 +4735,7 @@ function render() {
   $('#splitMp3').disabled = $('#splitMp4').disabled = !api || !ytId || !ytChapters.length;
   $('#playPause').disabled = !(S.final || S.tracks.some(x => x.mp4) || ytId);
   renderList();
+  renderPdfCard();
   updateModeUI();
   const key = [view, cur, subSource.value, Object.keys(whisperSubs).length, Object.keys(whisperTrs).join(','), S.built_at, ytCues.length].join('|');
   if (key !== cuesKey) { cuesKey = key; rebuildCues(); }
@@ -4671,7 +4756,7 @@ function renderList() {
     const b = document.createElement('b');
     if (tr.video) b.append(Object.assign(document.createElement('span'), { className: 'tag', textContent: t('video') }));
     b.append(document.createTextNode(tr.title || t('untitled')));
-    const sm = document.createElement('small'); sm.textContent = `${tr.start == null ? '—' : fmt(tr.start)} · [${tr.name}] · ${fmt(tr.duration)}`;
+    const sm = document.createElement('small'); sm.textContent = `${tr.start == null ? '—' : fmt(tr.start)} · [${tr.name}] · ${fmt(tr.duration)}` + (S.pdf && S.pdf.file && tr.page != null ? ` · p. ${tr.page}` : '');
     tt.append(b, sm);
     let chapters = null;
     if ((tr.chapters || []).length) {
@@ -4811,6 +4896,121 @@ listEl.addEventListener('dragend', () => {
   if (order.join('\n') !== S.tracks.map(x => x.name).join('\n')) saveOrder(order); else render();
 });
 
+// ---- pdf pages synced with the playing track
+const PDFJS_BASE = 'https://cdn.jsdelivr.net/npm/pdfjs-dist@4.10.38/build/';
+let pdfLib = null, pdfDoc = null, pdfDocName = '', pdfToken = 0, pdfKey = '', pdfViewed = null, pdfNow = '', pdfManualFor = '', pdfSaveTimer = 0;
+
+// Leading digits of a media name are its book page; PDF page = media page + offset.
+function pdfPageFor(track, offset, pages) {
+  if (!track || track.page == null) return null;
+  const real = track.page + offset;
+  return { media: track.page, real, out: real < 1 || (pages > 0 && real > pages) };
+}
+
+async function pdfEnsure(name) {
+  if (pdfDoc && pdfDocName === name) return pdfDoc;
+  if (!pdfLib) {
+    pdfLib = await import(PDFJS_BASE + 'pdf.min.mjs');
+    // A cross-origin worker is blocked by browsers: load its source and run it from a blob URL.
+    const worker = await (await fetch(PDFJS_BASE + 'pdf.worker.min.mjs')).text();
+    pdfLib.GlobalWorkerOptions.workerSrc = URL.createObjectURL(new Blob([worker], { type: 'text/javascript' }));
+  }
+  pdfDoc = null; pdfDocName = '';
+  const doc = await pdfLib.getDocument({ url: encodeURI(name) }).promise;
+  pdfDoc = doc; pdfDocName = name;
+  return doc;
+}
+
+async function pdfShowPage(n, mediaPage) {
+  const token = ++pdfToken, info = $('#pdfInfo');
+  $('#pdfStage').hidden = false;
+  info.textContent = t('pdfLoading');
+  try {
+    const doc = await pdfEnsure(S.pdf.file);
+    if (token !== pdfToken) return;
+    const pages = doc.numPages, canvas = $('#pdfCanvas');
+    if (n < 1 || n > pages) {
+      canvas.getContext('2d').clearRect(0, 0, canvas.width, canvas.height);
+      info.textContent = t('pdfOut', { real: n, pages });
+      pdfViewed = null;
+      return;
+    }
+    const page = await doc.getPage(n);
+    if (token !== pdfToken) return;
+    const width = $('.pdf-wrap').clientWidth || 600, base = page.getViewport({ scale: 1 });
+    const viewport = page.getViewport({ scale: width / base.width * (window.devicePixelRatio || 1) });
+    canvas.width = viewport.width; canvas.height = viewport.height;
+    await page.render({ canvasContext: canvas.getContext('2d'), viewport }).promise;
+    if (token !== pdfToken) return;
+    pdfViewed = n;
+    info.textContent = t('pdfInfo', { media: mediaPage == null ? '-' : mediaPage, real: n, pages });
+  } catch (error) { if (token === pdfToken) info.textContent = t('pdfFailed', { e: error.message || error }); }
+}
+
+function syncPdf(nowName) {
+  const o = S && S.pdf, stage = $('#pdfStage');
+  pdfNow = nowName || '';
+  if (!o || !o.file || !o.show) { if (!stage.hidden) stage.hidden = true; pdfKey = ''; return; }
+  if (pdfManualFor && pdfManualFor !== pdfNow) pdfManualFor = '';   // changing track ends manual browsing
+  if (pdfManualFor) return;
+  const key = [o.file, o.offset, pdfNow].join('|');
+  if (key === pdfKey) return;
+  pdfKey = key;
+  const track = pdfNow ? trackBy(pdfNow) : null;
+  if (!track) { stage.hidden = false; if (pdfViewed == null) $('#pdfInfo').textContent = t('pdfPickTrack'); return; }
+  const map = pdfPageFor(track, o.offset, pdfDoc && pdfDocName === o.file ? pdfDoc.numPages : 0);
+  if (!map) { stage.hidden = false; $('#pdfInfo').textContent = t('pdfNoPage'); return; }
+  pdfShowPage(map.real, map.media);
+}
+
+async function savePdf(data) {
+  if (!api) return;
+  try { S = await call('/api/settings', data); } catch (error) { alert(error.message); }
+  pdfKey = ''; render();
+}
+
+function renderPdfCard() {
+  const o = S.pdf || { files: [], file: '', show: false, offset: 0 }, sel = $('#pdfFile');
+  $('#pdfCard').hidden = !o.files.length;
+  const sig = o.files.join('\n');
+  if (sel.dataset.sig !== sig) {
+    sel.textContent = ''; sel.add(new Option(t('pdfNone'), ''));
+    o.files.forEach(file => sel.add(new Option(file, file)));
+    sel.size = Math.min(8, Math.max(3, o.files.length + 1)); sel.dataset.sig = sig;
+  }
+  sel.value = o.file; sel.disabled = !api;
+  $('#pdfShow').checked = o.show; $('#pdfShow').disabled = !api || !o.file;
+  $('#pdfControls').hidden = !o.file;
+  if (document.activeElement !== $('#pdfOffset')) $('#pdfOffset').value = o.offset;
+  syncPdf(pdfNow);
+}
+
+$('#pdfFile').onchange = e => { pdfViewed = null; pdfManualFor = ''; savePdf({ pdf_file: e.target.value }); };
+$('#pdfShow').onchange = e => savePdf({ pdf_show: e.target.checked });
+const setPdfOffset = value => {
+  const offset = Math.max(-9999, Math.min(9999, parseInt(value, 10) || 0));
+  $('#pdfOffset').value = offset;
+  clearTimeout(pdfSaveTimer);
+  pdfSaveTimer = setTimeout(() => { pdfManualFor = ''; savePdf({ pdf_offset: offset }); }, 250);
+};
+$('#pdfOffset').onchange = e => setPdfOffset(e.target.value);
+$('#pdfOffsetMinus').onclick = () => setPdfOffset((parseInt($('#pdfOffset').value, 10) || 0) - 1);
+$('#pdfOffsetPlus').onclick = () => setPdfOffset((parseInt($('#pdfOffset').value, 10) || 0) + 1);
+const pdfBrowse = step => {
+  if (!S.pdf || !S.pdf.file) return;
+  const n = Math.max(1, (pdfViewed || 1) + step), track = pdfNow ? trackBy(pdfNow) : null;
+  pdfManualFor = pdfNow;
+  pdfShowPage(n, track ? track.page : null);
+};
+$('#pdfPrev').onclick = () => pdfBrowse(-1);
+$('#pdfNext').onclick = () => pdfBrowse(1);
+$('#pdfSyncHere').onclick = () => {
+  const track = pdfNow ? trackBy(pdfNow) : null;
+  if (!track || track.page == null || pdfViewed == null) { alert(t('pdfPickTrack')); return; }
+  pdfManualFor = '';
+  savePdf({ pdf_offset: pdfViewed - track.page });
+};
+
 // Highlight current track / cue while playing
 setInterval(() => {
   if (!S) return;
@@ -4818,6 +5018,7 @@ setInterval(() => {
   updateBadge(time);
   const nowName = view === 'tracks' && cur ? cur : (time != null && (trackAt(time) || {}).name);
   document.querySelectorAll('#list li').forEach(li => li.classList.toggle('now', li.dataset.name === nowName));
+  syncPdf(nowName);
   if (nowName !== lastNow) {
     lastNow = nowName;
     const li = nowName && [...listEl.children].find(x => x.dataset.name === nowName);
