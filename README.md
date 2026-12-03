@@ -44,7 +44,7 @@ Drop MP3s (and optional MP4s) in a folder, run one script, and get a local web a
 ## 🚀 Quick start
 
 ```bash
-git clone https://github.com/<your-user>/AudioCover-youtube-from-mp3-generator.git
+git clone https://github.com/patchamama/AudioCover-youtube-from-mp3-generator.git
 cd AudioCover-youtube-from-mp3-generator
 
 # 1. Go to a folder with your .mp3 (and optional .mp4/.mov) files
