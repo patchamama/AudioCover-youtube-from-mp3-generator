@@ -1,0 +1,109 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AudioCover Web</title>
+<meta name="description" content="Load an audio file and a cover: get a karaoke-style player, subtitles, translations and an MP4 recording, all in your browser.">
+<link rel="stylesheet" href="style.css">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%232f5fe3'/%3E%3Ccircle cx='16' cy='16' r='7' fill='white'/%3E%3Ccircle cx='16' cy='16' r='2.5' fill='%232f5fe3'/%3E%3C/svg%3E">
+</head>
+<body>
+<header>
+  <h1>AudioCover <small data-i18n="edition">web edition</small></h1>
+  <span class="muted" id="platform"></span>
+</header>
+
+<main>
+  <section class="stage-wrap">
+    <div class="stage" id="stage">
+      <canvas id="screen" width="1280" height="720" aria-label="Video preview"></canvas>
+      <div class="controls" id="controls">
+        <button id="play" class="icon" data-i18n-title="play" title="Play" disabled>Play</button>
+        <input type="range" id="seek" min="0" max="1000" value="0" aria-label="Seek" disabled>
+        <span id="clock" class="clock">0:00 / 0:00</span>
+        <button id="fs" class="icon" data-i18n="fullscreen" data-i18n-title="fullscreenTip" title="">Fullscreen</button>
+      </div>
+    </div>
+    <audio id="audio" preload="auto"></audio>
+    <p class="muted hint" data-i18n="fsHint">Tip: use Fullscreen and your system screen recorder to capture exactly what the final video would show.</p>
+    <div class="job" id="job" hidden>
+      <div id="jobLine"></div>
+      <div class="bar"><div class="fill" id="jobFill"></div></div>
+      <button id="jobStop" data-i18n="stop">Stop</button>
+    </div>
+  </section>
+
+  <aside class="panel">
+    <section class="card">
+      <h2 data-i18n="inputs">Files</h2>
+      <label class="field"><span data-i18n="audio">Audio file</span>
+        <input type="file" id="audioFile" accept="audio/*,video/*"></label>
+      <label class="field"><span data-i18n="cover">Cover image (optional)</span>
+        <input type="file" id="coverFile" accept="image/*"></label>
+      <label class="field"><span data-i18n="title">Title</span>
+        <input type="text" id="titleText" maxlength="150"></label>
+      <div class="checks">
+        <label><input type="checkbox" id="optTitles" checked> <span data-i18n="optTitles">Write titles on the cover</span></label>
+        <label><input type="checkbox" id="optKaraoke" checked> <span data-i18n="optKaraoke">Karaoke subtitles on the video</span></label>
+      </div>
+    </section>
+
+    <section class="card">
+      <h2 data-i18n="chapters">Chapters</h2>
+      <textarea id="chapterText" rows="4" spellcheck="false" placeholder="00:00:00 Opening&#10;00:12:30 Chapter 1"></textarea>
+      <div class="row"><button id="detectChapters" data-i18n="detect" disabled>Detect from subtitles</button></div>
+    </section>
+
+    <section class="card">
+      <h2 data-i18n="subtitles">Subtitles</h2>
+      <label class="field"><span data-i18n="importSubs">Import SRT / VTT</span>
+        <input type="file" id="subFile" accept=".srt,.vtt,text/vtt"></label>
+      <div class="row">
+        <label class="inline"><span data-i18n="speechLang">Audio language</span>
+          <select id="speechLang">
+            <option value="auto" data-i18n="auto">Auto</option><option value="es">es</option><option value="en">en</option>
+            <option value="de">de</option><option value="fr">fr</option><option value="it">it</option><option value="pt">pt</option>
+          </select></label>
+        <label class="inline"><span data-i18n="model">Model</span>
+          <select id="whisperModel" data-i18n-title="modelTip" title="">
+            <option value="tiny">tiny (~40 MB)</option><option value="base">base (~80 MB)</option><option value="small">small (~250 MB)</option>
+          </select></label>
+        <button id="whisper" data-i18n="whisper" disabled>Generate with Whisper</button>
+      </div>
+      <div class="row">
+        <label class="inline"><span data-i18n="translateTo">Translate to</span>
+          <select id="trLang">
+            <option value="en">en</option><option value="es">es</option><option value="de">de</option>
+            <option value="fr">fr</option><option value="it">it</option><option value="pt">pt</option>
+          </select></label>
+        <button id="translate" data-i18n="translate" data-i18n-title="translateTip" title="" disabled>Translate</button>
+      </div>
+      <label class="field"><span data-i18n="track">Subtitle track</span>
+        <select id="trackSelect"><option value="orig" data-i18n="original">Original</option></select></label>
+      <p class="muted" id="subInfo"></p>
+    </section>
+
+    <section class="card">
+      <h2 data-i18n="export">Export</h2>
+      <div class="row">
+        <button id="dlSrt" disabled>SRT</button>
+        <button id="dlVtt" disabled>VTT</button>
+        <button id="dlAss" disabled data-i18n-title="assTip" title="">ASS karaoke</button>
+      </div>
+      <div class="row">
+        <button id="record" class="primary" data-i18n="record" disabled>Record video</button>
+      </div>
+      <p class="muted" id="recInfo"></p>
+    </section>
+  </aside>
+</main>
+
+<footer class="muted">
+  <span data-i18n="privacy">Everything runs in your browser. Files never leave your device; only models are downloaded from the CDN when you use Whisper or translation.</span>
+  <a href="https://github.com/patchamama/AudioCover-youtube-from-mp3-generator">GitHub</a>
+</footer>
+
+<script type="module" src="app.js"></script>
+</body>
+</html>

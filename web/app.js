@@ -1,0 +1,427 @@
+import {
+  KARAOKE_YELLOW, baseName, chapterIndexAt, chaptersToText, cueWords, detectChapters, formatTime, karaokeStates,
+  layoutWords, locateCue, modelFor, parseChapters, parseSubtitles, pickRecorderMime, toAss, toSrt, toVtt,
+  translationPlan, wordsToCues, wrapText,
+} from './core.js';
+
+const TRANSFORMERS_URL = 'https://cdn.jsdelivr.net/npm/@huggingface/transformers@3.5.1';
+const W = 1280, H = 720;
+const $ = id => document.getElementById(id);
+
+// ------------------------------------------------------------------- i18n
+const STRINGS = {
+  en: {
+    edition: 'web edition', play: 'Play', pause: 'Pause', fullscreen: 'Fullscreen', fullscreenTip: 'Fullscreen: record your screen to capture the video',
+    fsHint: 'Tip: use Fullscreen and your system screen recorder to capture exactly what the final video would show.',
+    stop: 'Stop', inputs: 'Files', audio: 'Audio file', cover: 'Cover image (optional)', title: 'Title',
+    optTitles: 'Write titles on the cover', optKaraoke: 'Karaoke subtitles on the video', chapters: 'Chapters',
+    detect: 'Detect from subtitles', subtitles: 'Subtitles', importSubs: 'Import SRT / VTT', speechLang: 'Audio language', auto: 'Auto',
+    model: 'Model', modelTip: 'Larger models are more accurate and slower; they download once and are cached by the browser.',
+    whisper: 'Generate with Whisper', translateTo: 'Translate to', translate: 'Translate',
+    translateTip: 'Local translation in the browser (opus-mt). Needs a known audio language; Portuguese is not available.',
+    track: 'Subtitle track', original: 'Original', export: 'Export', assTip: 'Karaoke subtitles for VLC / mpv', record: 'Record video',
+    privacy: 'Everything runs in your browser. Files never leave your device; only models are downloaded from the CDN when you use Whisper or translation.',
+    macos: 'macOS detected: Safari and recent Chrome can write MP4 directly; WebGPU speeds up Whisper when available.',
+    otherOs: 'Best on Safari or recent Chrome (MP4 recording, WebGPU).',
+    mp4: 'Recording format: MP4.', webm: 'This browser cannot write MP4: recording as WebM (convert it with ffmpeg if you need MP4).',
+    noRecorder: 'This browser cannot record video. Use Fullscreen and a screen recorder instead.',
+    recNote: 'The video is recorded in real time while the audio plays: keep this tab visible until it finishes.',
+    loaded: 'Loaded {name} ({time}).', noCues: 'No subtitles yet', cues: '{n} subtitles', chaptersFound: '{n} chapters found.',
+    needAudio: 'Load an audio file first.', needLang: 'Pick the audio language first (not Auto) to translate.',
+    noPlan: 'No translation model for {src} to {dst} in the browser.', downloading: 'Downloading {what}', decoding: 'Decoding audio…',
+    transcribing: 'Transcribing…', translating: 'Translating {i}/{n}', done: 'Done.', failed: 'Error: {e}', stopped: 'Stopped.',
+    recording: 'Recording {pct}%', recDone: 'Video ready: {name}',
+  },
+  es: {
+    edition: 'edición web', play: 'Reproducir', pause: 'Pausar', fullscreen: 'Pantalla completa', fullscreenTip: 'Pantalla completa: graba la pantalla para capturar el vídeo',
+    fsHint: 'Consejo: usa Pantalla completa y el grabador de pantalla del sistema para capturar justo lo que mostraría el vídeo final.',
+    stop: 'Detener', inputs: 'Archivos', audio: 'Archivo de audio', cover: 'Portada (opcional)', title: 'Título',
+    optTitles: 'Escribir títulos sobre la portada', optKaraoke: 'Subtítulos karaoke sobre el vídeo', chapters: 'Capítulos',
+    detect: 'Detectar desde subtítulos', subtitles: 'Subtítulos', importSubs: 'Importar SRT / VTT', speechLang: 'Idioma del audio', auto: 'Auto',
+    model: 'Modelo', modelTip: 'Los modelos grandes son más precisos y lentos; se descargan una vez y el navegador los guarda.',
+    whisper: 'Generar con Whisper', translateTo: 'Traducir a', translate: 'Traducir',
+    translateTip: 'Traducción local en el navegador (opus-mt). Necesita conocer el idioma del audio; no hay portugués.',
+    track: 'Pista de subtítulos', original: 'Original', export: 'Exportar', assTip: 'Subtítulos karaoke para VLC / mpv', record: 'Grabar vídeo',
+    privacy: 'Todo se ejecuta en tu navegador. Los archivos no salen de tu equipo; solo se descargan modelos de la CDN si usas Whisper o la traducción.',
+    macos: 'macOS detectado: Safari y Chrome reciente pueden escribir MP4 directamente; WebGPU acelera Whisper si está disponible.',
+    otherOs: 'Mejor en Safari o Chrome reciente (grabación MP4, WebGPU).',
+    mp4: 'Formato de grabación: MP4.', webm: 'Este navegador no escribe MP4: se graba en WebM (conviértelo con ffmpeg si necesitas MP4).',
+    noRecorder: 'Este navegador no puede grabar vídeo. Usa Pantalla completa y un grabador de pantalla.',
+    recNote: 'El vídeo se graba en tiempo real mientras suena el audio: mantén esta pestaña visible hasta que termine.',
+    loaded: 'Cargado {name} ({time}).', noCues: 'Aún no hay subtítulos', cues: '{n} subtítulos', chaptersFound: '{n} capítulos encontrados.',
+    needAudio: 'Carga primero un archivo de audio.', needLang: 'Elige antes el idioma del audio (no Auto) para traducir.',
+    noPlan: 'No hay modelo de traducción de {src} a {dst} en el navegador.', downloading: 'Descargando {what}', decoding: 'Decodificando audio…',
+    transcribing: 'Transcribiendo…', translating: 'Traduciendo {i}/{n}', done: 'Listo.', failed: 'Error: {e}', stopped: 'Detenido.',
+    recording: 'Grabando {pct}%', recDone: 'Vídeo listo: {name}',
+  },
+};
+const lang = (navigator.language || 'en').toLowerCase().startsWith('es') ? 'es' : 'en';
+const t = (key, vars = {}) => (STRINGS[lang][key] ?? STRINGS.en[key] ?? key).replace(/\{(\w+)\}/g, (_, k) => vars[k] ?? '');
+document.documentElement.lang = lang;
+document.querySelectorAll('[data-i18n]').forEach(el => { el.textContent = t(el.dataset.i18n); });
+document.querySelectorAll('[data-i18n-title]').forEach(el => { el.title = t(el.dataset.i18nTitle); });
+
+// ------------------------------------------------------------------ state
+const audio = $('audio'), canvas = $('screen'), ctx = canvas.getContext('2d'), stage = $('stage');
+const state = {
+  file: null, url: '', cover: null, title: '', chapters: [],
+  tracks: { orig: [] }, track: 'orig', recording: null, job: null,
+};
+const cues = () => state.tracks[state.track] || [];
+
+// ----------------------------------------------------------------- status
+function showJob(line, pct = null, stoppable = false) {
+  const job = $('job'), wasHidden = job.hidden;
+  job.hidden = false; $('jobLine').textContent = line;
+  $('jobFill').style.width = pct == null ? '100%' : `${Math.round(pct)}%`;
+  $('jobStop').hidden = !stoppable;
+  if (wasHidden) job.scrollIntoView({ behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth', block: 'nearest' });
+}
+const hideJob = () => { $('job').hidden = true; };
+function setBusy(button, busy) { button.classList.toggle('busy', busy); button.setAttribute('aria-busy', String(busy)); }
+
+// ------------------------------------------------------------------ drawing
+function roundRect(x, y, w, h, r) {
+  ctx.beginPath();
+  ctx.moveTo(x + r, y); ctx.arcTo(x + w, y, x + w, y + h, r); ctx.arcTo(x + w, y + h, x, y + h, r);
+  ctx.arcTo(x, y + h, x, y, r); ctx.arcTo(x, y, x + w, y, r); ctx.closePath();
+}
+
+function drawDefaultCover() {
+  const g = ctx.createLinearGradient(0, 0, W, H);
+  g.addColorStop(0, '#1e3a8a'); g.addColorStop(1, '#7c3aed');
+  ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
+  ctx.strokeStyle = 'rgba(255,255,255,.12)'; ctx.lineWidth = 3;
+  for (let r = 120; r < 900; r += 90) { ctx.beginPath(); ctx.arc(W / 2, H / 2, r, 0, Math.PI * 2); ctx.stroke(); }
+  ctx.fillStyle = 'rgba(255,255,255,.9)';
+  ctx.beginPath(); ctx.arc(W / 2, H / 2, 70, 0, Math.PI * 2); ctx.fill();
+  ctx.fillStyle = '#1e3a8a'; ctx.beginPath(); ctx.arc(W / 2, H / 2, 16, 0, Math.PI * 2); ctx.fill();
+}
+
+function drawCover() {
+  ctx.fillStyle = '#000'; ctx.fillRect(0, 0, W, H);
+  if (!state.cover) return drawDefaultCover();
+  const img = state.cover, scale = Math.min(W / img.width, H / img.height);
+  const w = img.width * scale, h = img.height * scale;
+  ctx.drawImage(img, (W - w) / 2, (H - h) / 2, w, h);
+}
+
+function drawTextBox(lines, { cy, top, size, color = '#fff', radius = 16 }) {
+  ctx.font = `700 ${size}px system-ui, -apple-system, "Segoe UI", sans-serif`;
+  ctx.textBaseline = 'top'; ctx.textAlign = 'center';
+  const lineHeight = Math.round(size * 1.3), widest = Math.max(...lines.map(l => ctx.measureText(l).width));
+  const boxW = widest + 72, boxH = lineHeight * lines.length + 40;
+  const y = top ?? cy - boxH / 2;
+  ctx.fillStyle = 'rgba(0,0,0,.78)'; roundRect(W / 2 - boxW / 2, y, boxW, boxH, radius); ctx.fill();
+  ctx.fillStyle = color;
+  lines.forEach((line, i) => ctx.fillText(line, W / 2, y + 20 + i * lineHeight));
+}
+
+function drawHeader() {
+  const lines = [...wrapText(state.title, 44)];
+  if (state.file && state.title.trim().toLowerCase() !== baseName(state.file.name).toLowerCase()) lines.push(`[${baseName(state.file.name)}]`);
+  if (audio.duration) lines.push(`(${formatTime(audio.duration)})`);
+  if (lines.length) drawTextBox(lines, { top: 28, size: 30 });
+}
+
+function drawChapter(time) {
+  const i = chapterIndexAt(state.chapters, time);
+  if (i >= 0) drawTextBox(wrapText(state.chapters[i].title, 43), { cy: H * 0.4, size: 42 });
+}
+
+function drawKaraoke(time) {
+  const list = cues(), index = locateCue(list, time);
+  if (index < 0) return;
+  const words = cueWords(list[index]);
+  if (!words.length) return;
+  const size = 44;
+  ctx.font = `700 ${size}px system-ui, -apple-system, "Segoe UI", sans-serif`;
+  ctx.textBaseline = 'top'; ctx.textAlign = 'left';
+  const space = ctx.measureText(' ').width;
+  const lines = layoutWords(words.map(w => w.text), W * 0.82, s => ctx.measureText(s).width);
+  const states = karaokeStates(list[index], time);
+  const lineHeight = Math.round(size * 1.3);
+  const widths = lines.map(line => line.reduce((n, wi) => n + ctx.measureText(words[wi].text).width, 0) + space * (line.length - 1));
+  const boxW = Math.max(...widths) + 72, boxH = lineHeight * lines.length + 40;
+  const centre = state.chapters.length || (state.title && $('optTitles').checked) ? H * 0.68 : H * 0.5;
+  const y0 = Math.min(H - boxH - 24, centre - boxH / 2);
+  ctx.fillStyle = 'rgba(0,0,0,.78)'; roundRect(W / 2 - boxW / 2, y0, boxW, boxH, 18); ctx.fill();
+  lines.forEach((line, row) => {
+    let x = W / 2 - widths[row] / 2;
+    for (const wi of line) {
+      const s = states[wi];
+      ctx.fillStyle = s === 'done' ? '#fff' : s === 'cur' ? KARAOKE_YELLOW : 'rgba(255,255,255,.62)';
+      ctx.fillText(words[wi].text, x, y0 + 20 + row * lineHeight);
+      x += ctx.measureText(words[wi].text).width + space;
+    }
+  });
+}
+
+function frame() {
+  const time = audio.currentTime || 0;
+  drawCover();
+  if ($('optTitles').checked) { drawHeader(); drawChapter(time); }
+  if ($('optKaraoke').checked) drawKaraoke(time);
+  requestAnimationFrame(frame);
+}
+
+// ------------------------------------------------------------- transport
+function updateClock() {
+  const d = audio.duration || 0;
+  $('clock').textContent = `${formatTime(audio.currentTime)} / ${formatTime(d)}`;
+  if (!$('seek').matches(':active')) $('seek').value = d ? Math.round(audio.currentTime / d * 1000) : 0;
+}
+audio.addEventListener('timeupdate', updateClock);
+audio.addEventListener('play', () => { $('play').textContent = t('pause'); });
+audio.addEventListener('pause', () => { $('play').textContent = t('play'); });
+$('play').onclick = () => (audio.paused ? audio.play() : audio.pause());
+$('seek').oninput = e => { if (audio.duration) audio.currentTime = e.target.value / 1000 * audio.duration; };
+
+const fullscreenEl = () => document.fullscreenElement || document.webkitFullscreenElement;
+$('fs').onclick = () => {
+  if (fullscreenEl()) (document.exitFullscreen || document.webkitExitFullscreen).call(document);
+  else (stage.requestFullscreen || stage.webkitRequestFullscreen).call(stage);
+};
+let idleTimer = 0;
+const wake = () => { stage.classList.remove('idle'); clearTimeout(idleTimer); idleTimer = setTimeout(() => { if (fullscreenEl() || state.recording) stage.classList.add('idle'); }, 2500); };
+stage.addEventListener('mousemove', wake); stage.addEventListener('click', wake);
+document.addEventListener('keydown', e => {
+  if (e.target.matches('input, textarea, select')) return;
+  if (e.code === 'Space') { e.preventDefault(); if (!$('play').disabled) $('play').click(); }
+  if (e.key === 'f') $('fs').click();
+});
+
+// ---------------------------------------------------------------- inputs
+function refreshInfo() {
+  const n = cues().length;
+  $('subInfo').textContent = n ? t('cues', { n }) : t('noCues');
+  const enabled = !!state.file;
+  $('whisper').disabled = !enabled;
+  $('translate').disabled = !n;
+  ['dlSrt', 'dlVtt', 'dlAss'].forEach(id => { $(id).disabled = !n; });
+  $('detectChapters').disabled = !n;
+  $('record').disabled = !enabled || !pickRecorderMime(m => window.MediaRecorder && MediaRecorder.isTypeSupported(m));
+}
+
+$('audioFile').onchange = e => {
+  const file = e.target.files[0];
+  if (!file) return;
+  if (state.url) URL.revokeObjectURL(state.url);
+  state.file = file; state.url = URL.createObjectURL(file);
+  audio.src = state.url;
+  state.title = state.title || baseName(file.name).replace(/[_]+/g, ' ');
+  $('titleText').value = state.title;
+  audio.addEventListener('loadedmetadata', () => {
+    $('play').disabled = false; $('seek').disabled = false; updateClock();
+    showJob(t('loaded', { name: file.name, time: formatTime(audio.duration) }), 100);
+    setTimeout(() => { if (!state.job && !state.recording) hideJob(); }, 2500);
+  }, { once: true });
+  refreshInfo();
+};
+$('coverFile').onchange = async e => {
+  const file = e.target.files[0];
+  state.cover = file ? await createImageBitmap(file) : null;
+};
+$('titleText').oninput = e => { state.title = e.target.value; };
+$('chapterText').oninput = e => { state.chapters = parseChapters(e.target.value); };
+$('subFile').onchange = async e => {
+  const file = e.target.files[0];
+  if (!file) return;
+  setTracks({ orig: parseSubtitles(await file.text()) });
+};
+$('detectChapters').onclick = () => {
+  state.chapters = detectChapters(cues());
+  $('chapterText').value = chaptersToText(state.chapters);
+  showJob(t('chaptersFound', { n: state.chapters.length }), 100);
+  setTimeout(hideJob, 2500);
+};
+
+function setTracks(tracks, select = 'orig') {
+  state.tracks = { ...state.tracks, ...tracks };
+  const sel = $('trackSelect');
+  sel.textContent = '';
+  sel.add(new Option(t('original'), 'orig'));
+  Object.keys(state.tracks).filter(k => k !== 'orig').forEach(k => sel.add(new Option(k, k)));
+  state.track = select in state.tracks ? select : 'orig';
+  sel.value = state.track;
+  refreshInfo();
+}
+$('trackSelect').onchange = e => { state.track = e.target.value; refreshInfo(); };
+
+// ------------------------------------------------------- downloads/export
+function download(name, text, type = 'text/plain') {
+  const url = URL.createObjectURL(new Blob([text], { type: `${type};charset=utf-8` }));
+  const a = Object.assign(document.createElement('a'), { href: url, download: name });
+  document.body.append(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+const exportName = ext => `${baseName(state.file ? state.file.name : 'audiocover')}${state.track === 'orig' ? '' : '.' + state.track}.${ext}`;
+$('dlSrt').onclick = () => download(exportName('srt'), toSrt(cues()), 'application/x-subrip');
+$('dlVtt').onclick = () => download(exportName('vtt'), toVtt(cues()), 'text/vtt');
+$('dlAss').onclick = () => download(exportName('karaoke.ass'), toAss(cues(), { width: W, height: H }));
+
+// ----------------------------------------------------------------- jobs
+function startJob(name) {
+  state.job = { name, cancelled: false };
+  return state.job;
+}
+$('jobStop').onclick = () => {
+  if (state.recording) { stopRecording(true); return; }
+  if (state.job) { state.job.cancelled = true; hideJob(); showJob(t('stopped'), 100); setTimeout(hideJob, 2000); }
+};
+
+let transformers = null;
+async function loadTransformers() {
+  if (!transformers) {
+    transformers = await import(TRANSFORMERS_URL);
+    transformers.env.allowLocalModels = false;
+    if (transformers.env.backends?.onnx?.wasm) transformers.env.backends.onnx.wasm.proxy = true;
+  }
+  return transformers;
+}
+const progressReporter = job => info => {
+  if (job.cancelled || !info) return;
+  if (info.status === 'progress' && info.file) showJob(`${t('downloading', { what: info.file.split('/').pop() })} ${Math.round(info.progress || 0)}%`, info.progress || 0, true);
+};
+
+async function decodeMono16k(file) {
+  const AC = window.AudioContext || window.webkitAudioContext;
+  const ac = new AC();
+  try {
+    const decoded = await ac.decodeAudioData(await file.arrayBuffer());
+    const off = new OfflineAudioContext(1, Math.max(1, Math.ceil(decoded.duration * 16000)), 16000);
+    const source = off.createBufferSource();
+    source.buffer = decoded; source.connect(off.destination); source.start();
+    return (await off.startRendering()).getChannelData(0);
+  } finally { ac.close(); }
+}
+
+$('whisper').onclick = async () => {
+  if (!state.file) return showJob(t('needAudio'), 100);
+  const job = startJob('whisper'), button = $('whisper');
+  setBusy(button, true);
+  try {
+    showJob(t('decoding'), null, true);
+    const samples = await decodeMono16k(state.file);
+    if (job.cancelled) return;
+    const { pipeline } = await loadTransformers();
+    const size = $('whisperModel').value, language = $('speechLang').value;
+    const build = (device, dtype) => pipeline('automatic-speech-recognition', `Xenova/whisper-${size}`,
+      { device, dtype, progress_callback: progressReporter(job) });
+    let asr;
+    try { asr = navigator.gpu ? await build('webgpu', { encoder_model: 'fp32', decoder_model_merged: 'q4' }) : await build('wasm', 'q8'); }
+    catch { asr = await build('wasm', 'q8'); }
+    if (job.cancelled) return;
+    const total = Math.ceil(samples.length / 16000 / 25);
+    let chunks = 0;
+    showJob(t('transcribing'), 0, true);
+    const result = await asr(samples, {
+      return_timestamps: 'word', chunk_length_s: 30, stride_length_s: 5,
+      ...(language !== 'auto' ? { language, task: 'transcribe' } : {}),
+      chunk_callback: () => { chunks += 1; if (!job.cancelled) showJob(t('transcribing'), Math.min(99, chunks / total * 100), true); },
+    });
+    if (job.cancelled) return;
+    const words = (result.chunks || []).map((c, i, all) => ({
+      text: c.text, start: c.timestamp[0] ?? 0,
+      end: c.timestamp[1] ?? (all[i + 1]?.timestamp[0] ?? (c.timestamp[0] ?? 0) + 0.3),
+    }));
+    setTracks({ orig: wordsToCues(words) });
+    showJob(t('done'), 100); setTimeout(hideJob, 2500);
+  } catch (error) { showJob(t('failed', { e: error.message || error }), 100); }
+  finally { setBusy(button, false); state.job = null; }
+};
+
+$('translate').onclick = async () => {
+  const src = $('speechLang').value, dst = $('trLang').value, button = $('translate');
+  if (src === 'auto') return showJob(t('needLang'), 100);
+  const plan = translationPlan(src, dst);
+  if (plan === null) return showJob(t('noPlan', { src, dst }), 100);
+  const job = startJob('translate');
+  setBusy(button, true);
+  try {
+    const { pipeline } = await loadTransformers();
+    let texts = state.tracks.orig.map(c => c.text);
+    for (const [hop, [from, to]] of plan.entries()) {
+      const translator = await pipeline('translation', modelFor(from, to), { progress_callback: progressReporter(job) });
+      const out = [];
+      for (let i = 0; i < texts.length; i += 8) {
+        if (job.cancelled) return;
+        showJob(t('translating', { i: Math.min(i + 8, texts.length) + hop * texts.length, n: texts.length * plan.length }),
+          (i + hop * texts.length) / (texts.length * plan.length) * 100, true);
+        const batch = await translator(texts.slice(i, i + 8), { max_new_tokens: 256 });
+        out.push(...batch.map(r => r.translation_text));
+      }
+      texts = out;
+    }
+    const translated = state.tracks.orig.map((c, i) => ({ start: c.start, end: c.end, text: texts[i] || c.text }));
+    setTracks({ [dst]: translated }, dst);
+    showJob(t('done'), 100); setTimeout(hideJob, 2500);
+  } catch (error) { showJob(t('failed', { e: error.message || error }), 100); }
+  finally { setBusy(button, false); state.job = null; }
+};
+
+// ----------------------------------------------------------- recording
+let mixer = null;
+function audioStream() {
+  if (!mixer) {
+    const AC = window.AudioContext || window.webkitAudioContext;
+    const ac = new AC(), source = ac.createMediaElementSource(audio), dest = ac.createMediaStreamDestination();
+    source.connect(dest); source.connect(ac.destination);
+    mixer = { ac, dest };
+  }
+  mixer.ac.resume();
+  return mixer.dest.stream;
+}
+
+function stopRecording(discard = false) {
+  const rec = state.recording;
+  if (!rec) return;
+  rec.discard = discard;
+  if (rec.recorder.state !== 'inactive') rec.recorder.stop();
+  audio.pause();
+}
+
+$('record').onclick = () => {
+  if (!state.file) return showJob(t('needAudio'), 100);
+  const choice = pickRecorderMime(m => MediaRecorder.isTypeSupported(m));
+  if (!choice) return showJob(t('noRecorder'), 100);
+  const stream = new MediaStream([...canvas.captureStream(30).getVideoTracks(), ...audioStream().getAudioTracks()]);
+  const recorder = new MediaRecorder(stream, { mimeType: choice.mime, videoBitsPerSecond: 4_000_000 });
+  const parts = [], button = $('record');
+  state.recording = { recorder, discard: false };
+  setBusy(button, true);
+  recorder.ondataavailable = e => { if (e.data.size) parts.push(e.data); };
+  recorder.onstop = () => {
+    const rec = state.recording;
+    state.recording = null; setBusy(button, false); audio.removeEventListener('timeupdate', progress);
+    if (rec && !rec.discard && parts.length) {
+      const name = `${baseName(state.file.name)}.${choice.ext}`;
+      const url = URL.createObjectURL(new Blob(parts, { type: choice.mime.split(';')[0] }));
+      const a = Object.assign(document.createElement('a'), { href: url, download: name });
+      document.body.append(a); a.click(); a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 60000);
+      showJob(t('recDone', { name }), 100);
+    } else showJob(t('stopped'), 100);
+    setTimeout(hideJob, 4000);
+  };
+  const progress = () => showJob(t('recording', { pct: Math.round(audio.currentTime / (audio.duration || 1) * 100) }),
+    audio.currentTime / (audio.duration || 1) * 100, true);
+  audio.pause(); audio.currentTime = 0;
+  audio.onended = () => { audio.onended = null; stopRecording(false); };
+  audio.addEventListener('timeupdate', progress);
+  recorder.start(1000);
+  audio.play().then(() => { progress(); wake(); }).catch(() => stopRecording(true));
+};
+
+// ---------------------------------------------------------------- start
+(() => {
+  const mac = /Mac/i.test(navigator.platform || navigator.userAgent);
+  $('platform').textContent = mac ? t('macos') : t('otherOs');
+  const choice = window.MediaRecorder ? pickRecorderMime(m => MediaRecorder.isTypeSupported(m)) : null;
+  $('recInfo').textContent = choice ? `${choice.ext === 'mp4' ? t('mp4') : t('webm')} ${t('recNote')}` : t('noRecorder');
+  refreshInfo();
+  requestAnimationFrame(frame);
+})();
+
+// Exposed for automated tests.
+window.__audiocover = { state, cues, setTracks };

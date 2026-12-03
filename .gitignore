@@ -7,7 +7,7 @@
 *.png
 *.jpg
 *.vtt
-index.html
+/index.html
 youtube-index.txt
 order.txt
 *.title.txt
