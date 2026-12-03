@@ -1,0 +1,21 @@
+# Media and generated output
+*.mp3
+*.mp4
+*.mov
+*.srt
+*.ass
+*.png
+*.jpg
+*.vtt
+index.html
+youtube-index.txt
+order.txt
+*.title.txt
+*.chapters.bak
+.mp3cover/
+
+# Tooling
+__pycache__/
+*.pyc
+.DS_Store
+.claude/
