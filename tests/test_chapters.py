@@ -53,6 +53,27 @@ class ChapterTests(unittest.TestCase):
         self.assertEqual((result.returncode, result.stdout, result.stderr),
                          (0, '00:00:00\tOpening Credits\n00:00:19\tCapítulo 1\n00:01:52\tCapítulo 2\n', ''))
 
+    def test_link_only_txt_next_to_a_downloaded_video_is_not_a_chapter_index(self):
+        """Regression: «<video>.txt» holding only a YouTube link made startup fail with
+        'No valid chapter lines found' / 'Índice de capítulos no válido'."""
+        (self.root / 'book.txt').write_text('0:00 Intro\n')           # a real chapter index keeps working
+        (self.root / 'clip_youtube_[abc].mp4').write_bytes(b'fixture')
+        link = self.root / 'clip_youtube_[abc].txt'
+        link.write_text('https://youtu.be/abc?si=xyz\n')
+        before = link.read_bytes()
+        inspected = subprocess.run([sys.executable, str(self.helper), 'chapters', str(link), '--inspect'],
+                                   capture_output=True, text=True)
+        self.assertEqual((inspected.returncode, inspected.stdout, inspected.stderr), (0, 'link\n', ''))
+        plain = subprocess.run([sys.executable, str(self.helper), 'chapters', str(link)], capture_output=True, text=True)
+        self.assertEqual((plain.returncode, plain.stdout), (0, ''))
+        result = self.prepare('')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(link.read_bytes(), before)                   # never rewritten or backed up
+        self.assertFalse(Path(str(link) + '.chapters.bak').exists())
+        # a text that is not a lone link, or has an invalid index, is still reported
+        link.write_text('not a link and no chapters\n')
+        self.assertNotEqual(self.prepare('').returncode, 0)
+
     def test_legacy_format_unchanged(self):
         self.index.write_text('  0:00 Intro\n\n01:02:03 Main ---\n')
         original = self.index.read_bytes()

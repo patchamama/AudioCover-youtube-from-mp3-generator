@@ -463,10 +463,20 @@ def save_chapters(path, chapters):
     write_atomic(path, text)
 
 
+def is_link_text(text):
+    """True si el texto es solo un enlace (una línea http/https): no es un índice de capítulos."""
+    lines = [line.strip() for line in text.splitlines() if line.strip()]
+    return len(lines) == 1 and re.match(r"^https?://\S+$", lines[0]) is not None
+
+
 def cmd_chapters(args):
     path = Path(args.path)
     try:
         text = path.read_text(encoding="utf-8-sig")
+        if is_link_text(text):  # «<nombre>.txt» con solo un enlace (p. ej. un vídeo de YouTube ya descargado)
+            if args.inspect:
+                print("link")
+            return
         kind, chapters = parse_chapter_text(text, audible=True)
         if args.inspect:
             print(kind)
@@ -6246,6 +6256,11 @@ make_video_segment() {
         -an -c:v libx264 -preset veryfast -crf 18 $COMPAT_ARGS -r "$TRACK_FPS" -pix_fmt yuv420p -movflags +faststart "$output"
 }
 
+is_link_file() {
+    # «<pista>.txt» con una sola línea que es un enlace: no contiene capítulos.
+    [ "$(grep -c . "$1")" = 1 ] && grep -qE '^[[:space:]]*https?://[^[:space:]]+[[:space:]]*$' "$1"
+}
+
 prepare_chapter_indexes() {
     local stem kind chapter_file format answer tracks
     if [ -n "$INPUT_FILE" ]; then
@@ -6258,6 +6273,7 @@ prepare_chapter_indexes() {
         [ -s "$chapter_file" ] || continue
         format=$("$PY" "$APP_PY" chapters "$chapter_file" --inspect) \
             || die "Índice de capítulos no válido: $chapter_file"
+        [ "$format" = "link" ] && continue
         if [ "$format" = "audible" ]; then
             printf 'El índice %s contiene nombres y duraciones. ¿Proviene de Audible? [sí/no]: ' "$chapter_file" >&2
             IFS= read -r answer <&3 || die "Se necesita confirmar el índice de Audible en una terminal antes de continuar."
@@ -6396,7 +6412,7 @@ convert_file() {
     printf '%s\n[%s]\n(%s)\n' "$TRACK_TITLE" "$name" "$(format_chapter_duration "$track_duration")" > "$HEADER_FILE"
     echo "Título: $TRACK_FULL_TITLE"
 
-    if [ -s "$chapters" ]; then
+    if [ -s "$chapters" ] && ! is_link_file "$chapters"; then
         # Un fallo durante la conversión no significa que el TXT sea inválido.
         # Además, el MP4 existente se conserva hasta que la conversión termine.
         convert_with_chapters "$input" "$temporary_output" "$cover" "$chapters" "$tmpdir" \
