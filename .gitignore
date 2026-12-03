@@ -19,3 +19,7 @@ __pycache__/
 *.pyc
 .DS_Store
 .claude/
+
+# Bundled example for the web edition
+!web/sample/
+!web/sample/*

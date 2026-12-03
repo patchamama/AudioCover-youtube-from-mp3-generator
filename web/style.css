@@ -58,3 +58,4 @@ button.busy::before { content: ""; display: inline-block; width: .8em; height: .
 .job #jobStop { grid-row: 1 / span 2; grid-column: 2; }
 footer { display: flex; flex-wrap: wrap; gap: 8px 16px; justify-content: space-between; padding: 12px 20px 24px; max-width: 1500px; margin: 0 auto; }
 footer a { color: var(--accent); }
+.project-row { margin: 0 0 12px; }

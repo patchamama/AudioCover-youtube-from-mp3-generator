@@ -11,6 +11,8 @@ const $ = id => document.getElementById(id);
 // ------------------------------------------------------------------- i18n
 const STRINGS = {
   en: {
+    newProject: 'New project', loadExample: 'Load example', loadExampleTip: 'Loads a sample audio, cover, chapters and subtitles so you can try every feature',
+    confirmNew: 'Start a new project? The current audio, subtitles and chapters will be discarded.', loadingExample: 'Loading example…', exampleReady: 'Example loaded: press play, or generate the subtitles again with Whisper.',
     edition: 'web edition', play: 'Play', pause: 'Pause', fullscreen: 'Fullscreen', fullscreenTip: 'Fullscreen: record your screen to capture the video',
     fsHint: 'Tip: use Fullscreen and your system screen recorder to capture exactly what the final video would show.',
     stop: 'Stop', inputs: 'Files', audio: 'Audio file', cover: 'Cover image (optional)', title: 'Title',
@@ -33,6 +35,8 @@ const STRINGS = {
     recording: 'Recording {pct}%', recDone: 'Video ready: {name}',
   },
   es: {
+    newProject: 'Nuevo proyecto', loadExample: 'Cargar ejemplo', loadExampleTip: 'Carga un audio de ejemplo con portada, capítulos y subtítulos para probar todas las funciones',
+    confirmNew: '¿Empezar un proyecto nuevo? Se descartarán el audio, los subtítulos y los capítulos actuales.', loadingExample: 'Cargando ejemplo…', exampleReady: 'Ejemplo cargado: pulsa reproducir, o vuelve a generar los subtítulos con Whisper.',
     edition: 'edición web', play: 'Reproducir', pause: 'Pausar', fullscreen: 'Pantalla completa', fullscreenTip: 'Pantalla completa: graba la pantalla para capturar el vídeo',
     fsHint: 'Consejo: usa Pantalla completa y el grabador de pantalla del sistema para capturar justo lo que mostraría el vídeo final.',
     stop: 'Detener', inputs: 'Archivos', audio: 'Archivo de audio', cover: 'Portada (opcional)', title: 'Título',
@@ -203,9 +207,7 @@ function refreshInfo() {
   $('record').disabled = !enabled || !pickRecorderMime(m => window.MediaRecorder && MediaRecorder.isTypeSupported(m));
 }
 
-$('audioFile').onchange = e => {
-  const file = e.target.files[0];
-  if (!file) return;
+function setAudio(file) {
   if (state.url) URL.revokeObjectURL(state.url);
   state.file = file; state.url = URL.createObjectURL(file);
   audio.src = state.url;
@@ -217,11 +219,10 @@ $('audioFile').onchange = e => {
     setTimeout(() => { if (!state.job && !state.recording) hideJob(); }, 2500);
   }, { once: true });
   refreshInfo();
-};
-$('coverFile').onchange = async e => {
-  const file = e.target.files[0];
-  state.cover = file ? await createImageBitmap(file) : null;
-};
+}
+async function setCover(file) { state.cover = file ? await createImageBitmap(file) : null; }
+$('audioFile').onchange = e => { if (e.target.files[0]) setAudio(e.target.files[0]); };
+$('coverFile').onchange = e => setCover(e.target.files[0]);
 $('titleText').oninput = e => { state.title = e.target.value; };
 $('chapterText').oninput = e => { state.chapters = parseChapters(e.target.value); };
 $('subFile').onchange = async e => {
@@ -247,6 +248,47 @@ function setTracks(tracks, select = 'orig') {
   refreshInfo();
 }
 $('trackSelect').onchange = e => { state.track = e.target.value; refreshInfo(); };
+
+// ------------------------------------------------------- new project / example
+const hasWork = () => state.file || state.cover || state.title || state.chapters.length || state.tracks.orig.length;
+
+function newProject(ask = true) {
+  if (ask && hasWork() && !confirm(t('confirmNew'))) return false;
+  if (state.recording) stopRecording(true);
+  if (state.job) state.job.cancelled = true;
+  audio.pause(); audio.removeAttribute('src'); audio.load();
+  if (state.url) URL.revokeObjectURL(state.url);
+  Object.assign(state, { file: null, url: '', cover: null, title: '', chapters: [], tracks: { orig: [] }, track: 'orig', job: null });
+  ['audioFile', 'coverFile', 'subFile'].forEach(id => { $(id).value = ''; });
+  $('titleText').value = ''; $('chapterText').value = '';
+  setTracks({}, 'orig');
+  $('play').disabled = true; $('seek').disabled = true; $('play').textContent = t('play');
+  updateClock(); hideJob(); refreshInfo();
+  return true;
+}
+$('newProject').onclick = () => newProject(true);
+
+async function loadExample() {
+  if (!newProject(true)) return;
+  showJob(t('loadingExample'), null);
+  try {
+    const get = async (url, as) => { const r = await fetch(url); if (!r.ok) throw new Error(`${url}: ${r.status}`); return r[as](); };
+    const [audioBlob, coverBlob, meta] = await Promise.all([
+      get('sample/sample.mp3', 'blob'), get('sample/cover.jpg', 'blob'),
+      get('sample/sample.json', 'json').catch(() => null),
+    ]);
+    if (meta?.title) { state.title = meta.title; }
+    setAudio(new File([audioBlob], 'audiocover-sample.mp3', { type: 'audio/mpeg' }));
+    await setCover(new File([coverBlob], 'cover.jpg', { type: 'image/jpeg' }));
+    if (meta) {
+      $('speechLang').value = meta.lang || 'en';
+      $('chapterText').value = meta.chapters || ''; state.chapters = parseChapters(meta.chapters || '');
+      setTracks({ orig: meta.cues || [] });
+    }
+    showJob(t('exampleReady'), 100); setTimeout(() => { if (!state.job) hideJob(); }, 4000);
+  } catch (error) { showJob(t('failed', { e: error.message || error }), 100); }
+}
+$('loadExample').onclick = loadExample;
 
 // ------------------------------------------------------- downloads/export
 function download(name, text, type = 'text/plain') {
