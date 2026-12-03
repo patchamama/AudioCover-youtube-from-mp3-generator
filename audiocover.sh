@@ -79,7 +79,7 @@ NO_WHISPER="${NO_WHISPER:-0}"
 # Si es 1 se conservan los nombres de archivo y no se generan títulos con Whisper
 # (vacío/0 = generarlos).
 KEEP_NAMES="${KEEP_NAMES:-}"
-VIEWER_MARK="mp3cover-viewer:35"  # debe coincidir con <meta name="generator"> del HTML
+VIEWER_MARK="mp3cover-viewer:36"  # debe coincidir con <meta name="generator"> del HTML
 
 PORT=8765
 SERVE=1
@@ -668,6 +668,7 @@ def load_pdf_opts(folder):
 def update_pdf_opts(folder, data):
     """Aplica pdf_file / pdf_show / pdf_offset. Devuelve (opciones, error o None)."""
     opts = load_pdf_opts(folder)
+    before = dict(opts)
     if "pdf_file" in data:
         name = str(data["pdf_file"] or "")
         if name and name not in pdf_files(folder):
@@ -682,7 +683,58 @@ def update_pdf_opts(folder, data):
         opts["show"] = bool(data["pdf_show"])
     opts["show"] = opts["show"] and bool(opts["file"])
     write_atomic(folder / STATE / "pdf-options.json", json.dumps(opts))
+    if opts != before and (before["show"] or opts["show"]):
+        # the page is drawn into each track's MP4: the video must be rebuilt
+        write_atomic(folder / STATE / "chapters-dirty", "Rebuild to update PDF pages.\n")
     return opts, None
+
+
+def pdf_page_for_track(folder, stem):
+    """(PDF path, real page) when page display is on and the track name starts with digits; else None."""
+    opts, page = load_pdf_opts(folder), media_page(stem)
+    if not (opts["show"] and opts["file"]) or page is None:
+        return None
+    return folder / opts["file"], page + opts["offset"]
+
+
+def render_pdf_page(pdf_path, number, out_png, size=(1280, 720)):
+    """Dibuja una página del PDF centrada en un lienzo del tamaño del vídeo (pypdfium2, se instala solo)."""
+    try:
+        import pypdfium2 as pdfium
+    except ImportError:
+        ensure_ca_bundle()
+        subprocess.run([sys.executable, "-m", "pip", "install", "--quiet", "pypdfium2"], check=True)
+        import pypdfium2 as pdfium
+    from PIL import Image
+    pdf = pdfium.PdfDocument(str(pdf_path))
+    try:
+        if not 1 <= number <= len(pdf):
+            return False
+        page = pdf[number - 1]
+        width, height = page.get_size()
+        scale = min(size[0] / width, size[1] / height)
+        image = page.render(scale=scale).to_pil().convert("RGB")
+    finally:
+        pdf.close()
+    canvas = Image.new("RGB", size, (24, 26, 32))
+    canvas.paste(image, ((size[0] - image.width) // 2, (size[1] - image.height) // 2))
+    canvas.save(out_png, "PNG")
+    return True
+
+
+def cmd_pdf_cover(args):
+    """Imprime la ruta del PNG con la página del PDF de esta pista, o nada si no aplica."""
+    target = pdf_page_for_track(Path("."), args.stem)
+    if target and render_pdf_page(target[0], target[1], args.out):
+        print(args.out)
+
+
+def cmd_pdf_stamp(args):
+    """Huella de la página que se dibujará en la portada (vacía si no aplica): invalida el MP4 si cambia."""
+    target = pdf_page_for_track(Path("."), args.stem)
+    if target and target[0].is_file():
+        st = target[0].stat()
+        print(f"pdf:{target[0].name}:{st.st_size}:{st.st_mtime_ns}:{target[1]}")
 
 
 def load_cover_opts(folder):
@@ -3198,6 +3250,8 @@ def main():
     p.set_defaults(fn=cmd_chapters)
     p = sub.add_parser("order"); p.add_argument("dir"); p.set_defaults(fn=cmd_order)
     p = sub.add_parser("links"); p.add_argument("--dir", default="."); p.set_defaults(fn=cmd_links)
+    p = sub.add_parser("pdf-cover"); p.add_argument("stem"); p.add_argument("out"); p.set_defaults(fn=cmd_pdf_cover)
+    p = sub.add_parser("pdf-stamp"); p.add_argument("stem"); p.set_defaults(fn=cmd_pdf_stamp)
     p = sub.add_parser("stamp"); p.add_argument("--extra", action="append", default=[])
     p.add_argument("paths", nargs="*"); p.set_defaults(fn=cmd_stamp)
     p = sub.add_parser("titles"); p.add_argument("--dir", default=".")
@@ -3230,7 +3284,7 @@ cat <<'HTMLEOF'
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="generator" content="mp3cover-viewer:35">
+<meta name="generator" content="mp3cover-viewer:36">
 <title>Visor de pistas</title>
 <style>
 :root { --bg:#f6f7f9; --panel:#fff; --text:#1d2330; --muted:#697386; --line:#dfe3ea; --accent:#2563eb; --accent-text:#fff; --now:#d3e2ff; --warn:#fff4d6; --warn-line:#e8c766; --code:#f1f3f7; --row-a:#ffffff; --row-b:#f1f2f5; --row-hover:#e7e9ee; --row-now:#fff1cc; --row-line:#d9dce3; }
@@ -3683,8 +3737,8 @@ const I18N = {
     ytMp3: 'Descargar como MP3', ytMp3Tip: 'Descarga el audio del vídeo a esta carpeta como MP3 para poder usar Whisper (títulos, subtítulos e índice)', mp3Done: 'MP3 guardado: {file}. Pulsa «Reconstruir vídeo» para generar el MP4, los títulos y el índice.',
     welcomeTitle: 'No hay MP3 ni MP4 en esta carpeta', welcomeText: 'Pega la URL de un vídeo de YouTube para trabajar con él: reproductor, subtítulos y transcripción.', welcomeOpen: 'Abrir', foldersTitle: 'Carpetas con MP3/MP4', folderOpen: 'Procesar', folderReopen: 'Reabrir', folderTracks: '{n} pistas', folderDone: 'procesada', welcomeNoApi: 'Hace falta el servidor para trabajar con una URL: ejecuta el script.',
     idxCount: '{n} / {max} caracteres', idxOver: 'Supera el máximo de YouTube en {n} caracteres: desactiva el nombre de archivo o la duración.', idxNear: 'Cerca del máximo de YouTube ({max}).',
-    pdfTitle: 'PDF', pdfFile: 'PDFs de esta carpeta', pdfShow: 'Mostrar las páginas del PDF mientras suena', pdfNone: '(ninguno)',
-    pdfOffset: 'Desfase de página (página del PDF = número del medio + desfase)', pdfOffsetTip: 'Si el audio 010 corresponde a la página 12 del PDF, el desfase es 2.',
+    pdfTitle: 'PDF', pdfFile: 'PDFs de esta carpeta', pdfShow: 'Mostrar las páginas del PDF mientras suena (también en el vídeo final)', pdfNone: '(ninguno)',
+    pdfOffset: 'Desfase global del PDF (página del PDF = número del medio + desfase)', pdfOffsetTip: 'Un único valor para todo el PDF: las páginas de prefacio que lo desplazan. Con 4 páginas de prefacio el audio 010 está en la página 14, desfase 4.',
     pdfSyncHere: 'Usar la página mostrada para esta pista', pdfSyncTip: 'Navega con ‹ › hasta la página correcta y pulsa aquí: se calcula el desfase.',
     pdfInfo: 'Medio p. {media} → PDF p. {real} de {pages}', pdfNoPage: 'Esta pista no empieza por dígitos: sin página asignada.', pdfOut: 'La página {real} no existe en este PDF ({pages} páginas).',
     pdfLoading: 'Cargando PDF…', pdfFailed: 'No se pudo abrir el PDF: {e}', pdfPickTrack: 'Reproduce una pista para ver su página.',
@@ -3762,8 +3816,8 @@ const I18N = {
     ytMp3: 'Download as MP3', ytMp3Tip: 'Downloads the video’s audio to this folder as an MP3 so you can use Whisper (titles, subtitles and index)', mp3Done: 'MP3 saved: {file}. Press “Rebuild video” to generate the MP4, the titles and the index.',
     welcomeTitle: 'There are no MP3 or MP4 files in this folder', welcomeText: 'Paste a YouTube video URL to work with it: player, subtitles and transcript.', welcomeOpen: 'Open', foldersTitle: 'Folders with MP3/MP4', folderOpen: 'Process', folderReopen: 'Reopen', folderTracks: '{n} tracks', folderDone: 'processed', welcomeNoApi: 'The server is needed to work with a URL: run the script.',
     idxCount: '{n} / {max} characters', idxOver: 'Over the YouTube limit by {n} characters: turn off the file name or the duration.', idxNear: 'Close to the YouTube limit ({max}).',
-    pdfTitle: 'PDF', pdfFile: 'PDFs in this folder', pdfShow: 'Show PDF pages while playing', pdfNone: '(none)',
-    pdfOffset: 'Page offset (PDF page = media number + offset)', pdfOffsetTip: 'If audio 010 belongs on PDF page 12, the offset is 2.',
+    pdfTitle: 'PDF', pdfFile: 'PDFs in this folder', pdfShow: 'Show PDF pages while playing (also in the final video)', pdfNone: '(none)',
+    pdfOffset: 'Global PDF offset (PDF page = media number + offset)', pdfOffsetTip: 'One value for the whole PDF: the preface pages that shift it. With 4 preface pages, audio 010 is on page 14, offset 4.',
     pdfSyncHere: 'Use viewed page for this track', pdfSyncTip: 'Browse with ‹ › to the right page and press here: the offset is calculated.',
     pdfInfo: 'Media p. {media} → PDF p. {real} of {pages}', pdfNoPage: 'This track name does not start with digits: no page assigned.', pdfOut: 'Page {real} does not exist in this PDF ({pages} pages).',
     pdfLoading: 'Loading PDF…', pdfFailed: 'Could not open the PDF: {e}', pdfPickTrack: 'Play a track to see its page.',
@@ -5100,7 +5154,7 @@ function renderPdfCard() {
 }
 
 $('#pdfFile').onchange = e => { pdfViewed = null; pdfManualFor = ''; savePdf({ pdf_file: e.target.value }); };
-$('#pdfShow').onchange = e => savePdf({ pdf_show: e.target.checked });
+$('#pdfShow').onchange = async e => { await savePdf({ pdf_show: e.target.checked }); rebuildCoversIfDirty(); };
 const setPdfOffset = value => {
   const offset = Math.max(-9999, Math.min(9999, parseInt(value, 10) || 0));
   $('#pdfOffset').value = offset;
@@ -6496,22 +6550,30 @@ cover_titles() {
     else printf '1\n'; fi
 }
 
+pdf_stamp_for() {
+    # Huella de la página del PDF que se dibuja en la portada de esta pista (vacía si no aplica).
+    "$PY" "$APP_PY" pdf-stamp "$(basename "$1")" 2>/dev/null || true
+}
+
 track_stamp() {
     # Huella de lo que determina el MP4 de una pista (audio, título, capítulos,
-    # portada, fps y modo de compatibilidad). Uso: track_stamp STEM mp3|video
-    local stem="$1" cover
+    # portada, fps, modo de compatibilidad y página del PDF). Uso: track_stamp STEM mp3|video
+    local stem="$1" cover pdf_extra=() pdf_stamp
     if [ "$2" = "video" ]; then
         "$PY" "$APP_PY" stamp --extra "video-v3" --extra "$VIDEO_FPS" "$(video_source "$stem")"
     else
         cover=$(find_cover "$stem.mp3")
+        pdf_stamp=$(pdf_stamp_for "$stem")
+        [ -n "$pdf_stamp" ] && pdf_extra=(--extra "$pdf_stamp")
         "$PY" "$APP_PY" stamp --extra "render-v4" --extra "$TRACK_FPS" ${COMPAT_ARGS:+--extra compat} \
             $([ "$(cover_titles)" = 0 ] && printf '%s' '--extra notitles') \
+            ${pdf_extra[@]+"${pdf_extra[@]}"} \
             "$stem.mp3" "$stem.txt" "$stem.title.txt" "$cover"
     fi
 }
 
 convert_file() {
-    local input="$1" output chapters cover tmpdir temporary_output name track_duration title_file stamp stamp_file
+    local input="$1" output chapters cover tmpdir temporary_output name track_duration title_file stamp stamp_file pdf_png
     [ "${input##*.}" = "mp3" ] || die "El archivo de entrada debe ser un .mp3: $input"
     name=$(basename "${input%.*}")
     output="${input%.*}.mp4"; chapters="${input%.*}.txt"; title_file="${input%.*}.title.txt"
@@ -6529,6 +6591,16 @@ convert_file() {
     tmpdir=$(mktemp -d "${TMPDIR:-/tmp}/mp3-cover.XXXXXX")
     temporary_output="$tmpdir/output.mp4"
     trap 'rm -rf "$tmpdir"' RETURN
+
+    # Con «Mostrar las páginas del PDF» activo, la portada de la pista es la página que le corresponde.
+    pdf_png="$tmpdir/pdfpage.png"
+    if [ -n "$(pdf_stamp_for "$name")" ]; then
+        if "$PY" "$APP_PY" pdf-cover "$name" "$pdf_png" >/dev/null 2>&1 && [ -s "$pdf_png" ]; then
+            cover="$pdf_png"; echo "Portada: página del PDF"
+        else
+            echo "Aviso: no se pudo dibujar la página del PDF de $name; se usa la portada normal."
+        fi
+    fi
 
     # Cabecera del cover: título (Whisper), [nombre sin .mp3] y duración.
     track_duration=$(ffprobe -v error -show_entries format=duration -of default=noprint_wrappers=1:nokey=1 "$input")

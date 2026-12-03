@@ -64,6 +64,48 @@ class PdfOptionTests(unittest.TestCase):
         self.assertEqual(state['pdf'], {'file': 'book.pdf', 'show': False, 'offset': 2, 'files': ['book.pdf']})
 
 
+    def test_pdf_changes_mark_the_video_dirty_only_when_pages_are_shown(self):
+        (self.root / 'book.pdf').write_bytes(b'%PDF')
+        dirty = self.root / '.mp3cover' / 'chapters-dirty'
+        self.app.update_pdf_opts(self.root, {'pdf_file': 'book.pdf', 'pdf_offset': 3})   # not shown: nothing to rebuild
+        self.assertFalse(dirty.exists())
+        self.app.update_pdf_opts(self.root, {'pdf_show': True})                           # now pages go into the MP4
+        self.assertTrue(dirty.exists())
+        dirty.unlink()
+        self.app.update_pdf_opts(self.root, {'pdf_offset': 4})
+        self.assertTrue(dirty.exists())
+        dirty.unlink()
+        self.app.update_pdf_opts(self.root, {'pdf_offset': 4})                            # no change: stays clean
+        self.assertFalse(dirty.exists())
+
+    def test_cover_page_follows_media_number_plus_global_offset(self):
+        (self.root / 'book.pdf').write_bytes(b'%PDF')
+        self.assertIsNone(self.app.pdf_page_for_track(self.root, '010_unit'))             # display off
+        self.app.update_pdf_opts(self.root, {'pdf_file': 'book.pdf', 'pdf_show': True, 'pdf_offset': 4})
+        self.assertEqual(self.app.pdf_page_for_track(self.root, '010_unit'), (self.root / 'book.pdf', 14))
+        self.assertEqual(self.app.pdf_page_for_track(self.root, '003_intro')[1], 7)
+        self.assertIsNone(self.app.pdf_page_for_track(self.root, 'no_digits'))
+
+    def test_stamp_changes_with_the_page_and_is_empty_when_not_applicable(self):
+        import io, contextlib, os
+        (self.root / 'book.pdf').write_bytes(b'%PDF')
+        def stamp(stem):
+            out = io.StringIO(); old = os.getcwd(); os.chdir(self.root)
+            try:
+                with contextlib.redirect_stdout(out):
+                    self.app.cmd_pdf_stamp(SimpleNamespace(stem=stem))
+            finally:
+                os.chdir(old)
+            return out.getvalue().strip()
+        self.assertEqual(stamp('010_unit'), '')
+        self.app.update_pdf_opts(self.root, {'pdf_file': 'book.pdf', 'pdf_show': True, 'pdf_offset': 4})
+        first = stamp('010_unit')
+        self.assertTrue(first.startswith('pdf:book.pdf:') and first.endswith(':14'))
+        self.app.update_pdf_opts(self.root, {'pdf_offset': 5})
+        self.assertTrue(stamp('010_unit').endswith(':15'))
+        self.assertEqual(stamp('plain'), '')
+
+
 class PdfViewerLogicTests(unittest.TestCase):
     def run_js(self, body):
         html = SOURCE.split("cat <<'HTMLEOF'\n", 1)[1].split('\nHTMLEOF', 1)[0]
@@ -92,3 +134,38 @@ assert.equal(pdfPageFor(null, 0, 300), null);
 
 if __name__ == '__main__':
     unittest.main()
+
+
+VENV_PY = Path.home() / '.cache/mp3-cover/venv/bin/python'
+
+
+@unittest.skipUnless(VENV_PY.exists(), 'app virtualenv missing')
+class PdfRenderTests(unittest.TestCase):
+    def test_pages_are_rendered_to_video_size_and_differ(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            (tmp / 'helper.py').write_text(SOURCE.split("cat <<'PYEOF'\n", 1)[1].split('\nPYEOF', 1)[0])
+            script = f"""
+import importlib.util, sys
+from PIL import Image, ImageDraw
+try:
+    import pypdfium2
+except ImportError:
+    print('NOPDFIUM'); sys.exit(0)
+pages = []
+for i in range(3):
+    im = Image.new('RGB', (600, 800), 'white'); ImageDraw.Draw(im).rectangle((50, 50 + i * 200, 550, 150 + i * 200), fill='black'); pages.append(im)
+pages[0].save({str(tmp / 'b.pdf')!r}, save_all=True, append_images=pages[1:])
+spec = importlib.util.spec_from_file_location('h', {str(tmp / 'helper.py')!r}); m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+ok1 = m.render_pdf_page({str(tmp / 'b.pdf')!r}, 1, {str(tmp / 'p1.png')!r})
+ok2 = m.render_pdf_page({str(tmp / 'b.pdf')!r}, 2, {str(tmp / 'p2.png')!r})
+out_of_range = m.render_pdf_page({str(tmp / 'b.pdf')!r}, 9, {str(tmp / 'p9.png')!r})
+a, b = Image.open({str(tmp / 'p1.png')!r}), Image.open({str(tmp / 'p2.png')!r})
+print(ok1, ok2, out_of_range, a.size, a.tobytes() != b.tobytes(), Path({str(tmp / 'p9.png')!r}).exists() if False else '')
+"""
+            result = subprocess.run([str(VENV_PY), '-c', script], capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            if 'NOPDFIUM' in result.stdout:
+                self.skipTest('pypdfium2 not installed in the app virtualenv yet')
+            self.assertTrue(result.stdout.startswith("True True False (1280, 720) True"), result.stdout)
+            self.assertFalse((tmp / 'p9.png').exists())     # out-of-range page writes nothing

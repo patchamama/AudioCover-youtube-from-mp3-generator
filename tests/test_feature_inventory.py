@@ -80,6 +80,9 @@ FEATURES = {
         'javascript': ['pdfPageFor', 'pdfShowPage', 'syncPdf', 'renderPdfCard', 'savePdf'],
         'html_ids': ['pdfFile', 'pdfShow', 'pdfOffset', 'pdfOffsetMinus', 'pdfOffsetPlus', 'pdfSyncHere', 'pdfCanvas',
                      'pdfPrev', 'pdfNext']},
+    'PDF page drawn into each track cover of the final video': {
+        'python': ['pdf_page_for_track', 'render_pdf_page', 'cmd_pdf_cover', 'cmd_pdf_stamp'], 'bash': ['pdf_stamp_for'],
+        'text': ['pdf-cover', 'pdf-stamp', 'Portada: página del PDF']},
     'YouTube: download, subtitles, split by chapters': {
         'python': ['yt_check', 'task_download', 'task_split', 'fetch_media'],
         'api_routes': ['/api/yt/check', '/api/yt/split', '/api/yt/fetch']},
