@@ -23,6 +23,8 @@
 
 </div>
 
+<p align="center"><a href="https://patchamama.github.io/AudioCover-youtube-from-mp3-generator/"><b>Live demo: open the web edition</b></a> (runs in your browser, no install)</p>
+
 ---
 
 ## What it does
